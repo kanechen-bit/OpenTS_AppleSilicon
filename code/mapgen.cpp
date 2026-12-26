@@ -13,12 +13,6 @@
 
 #include "always.h"
 
-#include <execinfo.h>
-#include <signal.h>
-#include <unistd.h>
-#include <stdarg.h>
-#include <cstdlib>
-
 #include "mapgen.h"
 
 #include "_map.h"
@@ -35,6 +29,7 @@
 #include "coord.h"
 #include "data.h"
 #include "dbgprint.h"
+#include "detmath.h"
 #include "gamedirs.h"
 #include "house.h"
 #include "houstype.h"
@@ -48,8 +43,8 @@
 #include "netshare.h"
 #include "nodes.h"
 #include "overtype.h"
-#include "ownrdraw.h"
 #include "pcx.h"
+#include "priority.h"
 #include "progress.h"
 #include "rules.h"
 #include "smartdeform.h"
@@ -60,23 +55,24 @@
 #include "terrtype.h"
 #include "tiberium.h"
 #include "trigtype.h"
+#include "ui/screens/mapgen/uimapgen.h"
 #include "unit.h"
 #include "unittype.h"
 #include "vector.h"
 #include "vein.h"
 #include "wdtnet.h"
-#include "winfix.h"
 #include "worlddom.h"
 
 #include "ramp.hh"
 
 #include <algorithm>
 #include <deque>
+#include <optional>
+#include <vector>
 
 
 bool (*RMGCallback)() = MapGen_Call_Back;
 
-INT_PTR CALLBACK Map_Seed_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
 
 
 double Random_Fraction(void);
@@ -247,7 +243,6 @@ MapRegionClass::MapRegionClass(Cell cell) :
 	Position(cell),
 	Unsplittable(false),
 	HasConnections(true),
-	SplitCount(0),
 	Discardable(false),
 	Cells(),
 	RegionBounds(0,0,0,0)
@@ -532,7 +527,7 @@ double MapRegionClass::Get_Angle_Score(const Cell & cell1, const Cell & cell2, d
 
 	double length = std::sqrt((double)(dx * dx + dy * dy));
 
-	double angle = (dx != 0) ? std::atan(-((double)dy / (double)dx)) : M_PI_2;
+	double angle = (dx != 0) ? DetMath::atan(-((double)dy / (double)dx)) : M_PI_2;
 	if (dx < 0) {
 		angle += M_PI;
 	}
@@ -955,9 +950,8 @@ bool MapRegionClass::Split_Region(void)
 	}
 
 	int heap_size = (2 * CellCount) + 10;
-	CellNode * nodes = new CellNode[heap_size];
-	PriorityQueueClass<CellNode> * queue = new PriorityQueueClass<CellNode>((2 * CellCount) + 10);
-	queue->Clear();
+	PriorityQueueClass<CellNode> queue((2 * CellCount) + 10);
+	queue.Clear();
 
 	CellData::Reset_Spreads(false);
 
@@ -969,17 +963,17 @@ bool MapRegionClass::Split_Region(void)
 	unsigned int target_count = Pick_Random_UInt(CellCount / 8, CellCount / 3);
 	unsigned int seed_index = Pick_Random_UInt(0, Cells.Count() - 1);
 
-	int node_count = 1;
 	Cell seed = Cells[seed_index];
-	nodes[0].Element = seed;
-	nodes[0].Score = 0.0f;
+	CellNode seed_node;
+	seed_node.Element = seed;
+	seed_node.Score = 0.0f;
 	MapRegionClass::Get_Cell_Data(seed).SpreadID = -3;
-	queue->Insert(nodes[0]);
+	queue.Insert(seed_node);
 
-	CellNode * node = queue->Extract_Min();
+	std::optional<CellNode> node = queue.Extract_Min();
 	double dist = (unsigned int)RMGRandom() * (DEG_TO_RAD(360) / UINT_MAX);
 
-	while (node != NULL) {
+	while (node) {
 		if (spread_count >= (int)target_count) {
 			break;
 		}
@@ -987,39 +981,36 @@ bool MapRegionClass::Split_Region(void)
 		CellData::Set_Region(node->Element, -3);
 
 		int cell_index = node->Element.X + MapCellStride * node->Element.Y;
-		CellNode * newnode = &nodes[node_count];
 
 		for (FacingType dir = FACING_FIRST; dir < FACING_COUNT; dir = (FacingType)(dir + FACING_90)) {
 			Cell ncell = Adjacent_Cell(node->Element, dir);
 			if (My_In_Radar(ncell)) {
 				if (CellData::Get_Region(ncell) == -2 && CellData::Get_Spread(ncell) != -3 && Map[ncell].Is_Tile_Clear()) {
-					newnode->Element = ncell;
-					newnode->Score = Get_Angle_Score(seed, ncell, dist);
+					CellNode newnode;
+					newnode.Element = ncell;
+					newnode.Score = Get_Angle_Score(seed, ncell, dist);
 					MapRegionClass::Get_Cell_Data(cell_index + AStarFacingToOffset[dir]).SpreadID = -3;
-					node_count++;
-					queue->Insert(*newnode++);
+					queue.Insert(newnode);
 				}
 			}
 		}
 
 		spread_count++;
 		dist += Sample_Normal(0, DEG_TO_RAD(22.5));
-		node = queue->Extract_Min();
+		node = queue.Extract_Min();
 	}
 
 	CellData::Reset_Spreads(false);
 
-	CellNode * remaining = queue->Extract_Min();
+	std::optional<CellNode> remaining = queue.Extract_Min();
 	DynamicVectorClass<Cell> ncells;
 
-	while (remaining != NULL) {
+	while (remaining) {
 		Cell c = remaining->Element;
 		MapRegionClass::Get_Cell_Data(c).RegionID = -3;
-		remaining = queue->Extract_Min();
+		remaining = queue.Extract_Min();
 	}
 
-	delete[] nodes;
-	delete queue;
 
 	DynamicVectorClass<MapRegionClass *> new_regions;
 	for (i = Cells.Count() - 1; i >= 0; i--) {
@@ -1194,7 +1185,6 @@ bool MapRegionClass::Split_Region(void)
 		}
 	}
 
-	SplitCount++;
 	return(true);
 }
 
@@ -3210,6 +3200,36 @@ MapSeedClass::MapSeedClass(void) :
 
 
 /// <summary>
+/// Puts every setting and the description back to the dialog's defaults.
+/// </summary>
+void MapSeedClass::Reset_Settings(void)
+{
+	MapSeedClass const defaults;
+
+	Biome = defaults.Biome;
+	Hills = defaults.Hills;
+	Time = defaults.Time;
+	WaterAmount = defaults.WaterAmount;
+	NumPlayers = defaults.NumPlayers;
+	Tiberium = defaults.Tiberium;
+	TiberiumLayout = defaults.TiberiumLayout;
+	Vegetation = defaults.Vegetation;
+	Cities = defaults.Cities;
+	Width = defaults.Width;
+	Height = defaults.Height;
+	Accessibility = defaults.Accessibility;
+	Cliffs = defaults.Cliffs;
+	Seed = defaults.Seed;
+	TiberiumWildlife = defaults.TiberiumWildlife;
+	VeinholeMonsters = defaults.VeinholeMonsters;
+	UseIonStorms = defaults.UseIonStorms;
+	UseBlueTiberium = defaults.UseBlueTiberium;
+	UseTransitions = defaults.UseTransitions;
+	memcpy(MapDescription, defaults.MapDescription, sizeof(MapDescription));
+}
+
+
+/// <summary>
 /// Constructs the random map generator.
 /// The game keeps a single generator for its whole run; this routine merely puts it into the
 /// idle state it must be in before the first map is asked of it.
@@ -3258,47 +3278,24 @@ MapGeneratorClass::~MapGeneratorClass(void)
 /// Runs the random map generator dialog.
 /// Use this routine to let the player lay out and preview a random battlefield before a
 /// skirmish or multiplayer game begins. It does not return until the player accepts the map
-/// or gives up on it, and the title screen behind is kept alive in the meantime.
+/// or gives up on it.
 /// </summary>
-/// <param name="callback">Progress callback to run while the dialog is up.</param>
-/// <returns>Returns with the dialog result -- 1 if the player accepted the map, 2 if the
-/// dialog was canceled, and 0 if it could not be opened at all.</returns>
+/// <param name="callback">Called between the steps of generating a map, and not while the
+/// screen waits for the player.</param>
+/// <returns>1 if the player accepted the map, otherwise 2.</returns>
 int Do_Random_Map_Dialog(bool (*callback)())
 {
-	WDTTerritory *wdt = NULL;
-	LONG res = 0;
+	RMGCallback = callback;
 
-	if (Session.Type == GAME_INTERNET && Session.IsWDT) {
-		wdt = WDT_Get_Territory(Session.WDTTerritory);
-	}
-
-	HWND dialog;
-	if (Addon_Enabled(ADDON_FIRESTORM)) {
-		dialog = OwnerDraw::Begin_Dialog(wdt != NULL ? IDD_MAPGEN_WDT : IDD_MAPGEN_FS, Map_Seed_Dialog_Proc);
-	} else {
-		dialog = OwnerDraw::Begin_Dialog(IDD_MAPGEN, Map_Seed_Dialog_Proc);
-	}
-
-	if (dialog) {
-		RMGCallback = callback;
-		RandomMapGen.SeedData.Callback = callback;
-		SetWindowLongPtrA(dialog, DWLP_USER, (LONG_PTR)&res);
-		OwnerDraw::Display_Dialog(dialog);
-		while (res == 0) {
-			int handler = OwnerDraw::Dialog_Message_Handler();
-			if (handler == 1) {
-				break;
-			}
-			if (callback != NULL) {
-				callback();
-			}
-			Title_Screen_Restore(false);
+	LONG res = 2;
+	if (UI_Map_Generator_Dialog() == UI_MAPGEN_ACCEPT) {
+		if (RandomMapGen.MapPreview == NULL || RandomMapGen.MapPreview->Get_Preview_Surface() == NULL) {
+			RandomMapGen.Generate_Random_Map(true);
 		}
-		OwnerDraw::End_Dialog(dialog);
+		res = 1;
 	}
 
 	RMGCallback = MapGen_Call_Back;
-	RandomMapGen.SeedData.Callback = NULL;
 
 	if (RandomMapGen.MapPreview != NULL) {
 		if (RandomMapGen.MapPreview->Get_Preview_Surface() != NULL) {
@@ -3409,20 +3406,16 @@ void Clean_Up_RMCache(void)
 /// merely fetched back, so flipping between two seeds costs nothing the second time. The
 /// finished preview is left in RandMap.img for the lobby to show.
 /// </summary>
-/// <param name="dialog">The dialog to show generation progress within.</param>
 /// <param name="callback">Progress callback to run while the map is being built.</param>
-void Do_Random_Map(HWND dialog, bool (*callback)())
+void Do_Random_Map(bool (*callback)())
 {
 	if (Session.Type == GAME_INTERNET && Session.IsWDT && WDT_Get_Territory(Session.WDTTerritory) != NULL) {
 		RandomMapGen.SeedData.NumPlayers = 4;
 	}
-	char *digest = CalcRandomMapDigest();
+	char digest[RANDOM_MAP_DIGEST_SIZE];
+	CalcRandomMapDigest(digest, sizeof(digest));
 	char name[128];
-	memset(name, 0, sizeof(name));
-	strncpy(name, "rmcache\\", sizeof(name));
-	strncat(name, digest, sizeof(name));
-	delete digest;
-	strncat(name, ".mmp", sizeof(name));
+	snprintf(name, sizeof(name), "rmcache\\%s.mmp", digest);
 	DebugString("Cache filename is %s\n", name);
 	CCFileClass cfile(name);
 
@@ -3443,11 +3436,10 @@ void Do_Random_Map(HWND dialog, bool (*callback)())
 	}
 
 	RMGCallback = callback;
-	RandomMapGen.SeedData.Callback = callback;
 	if (RandomMapGen.SeedData.Seed == -1) {
 		RandomMapGen.SeedData.Seed = Sim_Random_Pick(0U, 65535U);
 	}
-	RandomMapGen.Generate_Random_Map(true, dialog);
+	RandomMapGen.Generate_Random_Map(true);
 	RandomMapGen.MapPreview->Create_Preview();
 
 	if (RandomMapGen.MapSeeder != NULL) {
@@ -3479,523 +3471,6 @@ void Do_Random_Map(HWND dialog, bool (*callback)())
 		delete RandomMapGen.MapSeeder;
 		RandomMapGen.MapSeeder = NULL;
 	}
-}
-
-
-/// <summary>
-/// Dialog procedure for the random map generator ("Map Seed") dialog.
-/// Handles previewing, generating, saving, loading and deleting random maps, and randomizing
-/// the generator settings. The dialog's result code is written through the DWLP_USER
-/// pointer set up by Do_Random_Map_Dialog so that writing it ends that dialog's modal
-/// message loop.
-/// </summary>
-/// <param name="window">Handle to the dialog window.</param>
-/// <param name="message">Window message identifier.</param>
-/// <param name="wparam">Message-specific first parameter.</param>
-/// <param name="lparam">Message-specific second parameter.</param>
-/// <returns>TRUE if the message was processed, FALSE otherwise.</returns>
-INT_PTR CALLBACK Map_Seed_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
-{
-	static int _unused = -1;
-
-	INT_PTR result = OwnerDraw::Default_Dialog_Proc(window, message, wparam, lparam);
-	if (result) {
-		return(result);
-	}
-
-	LONG * state = (LONG *)GetWindowLongPtrA(window, DWLP_USER);
-
-	switch (message) {
-
-		/*
-		 * Repaint the map preview, if one exists.
-		 */
-		case WM_PAINT:
-			if (RandomMapGen.MapPreview != NULL) {
-				RandomMapGen.MapPreview->Blit_Preview(window);
-			}
-			ValidateRect(window, NULL);
-			return(0);
-
-		/*
-		 * Initialize the dialog controls from the current seed settings.
-		 */
-		case WM_INITDIALOG: {
-			_unused = -1;
-			HWND handle = GetDlgItem(window, IDC_MAPGEN_PREVIEW);
-			if (Debug_Map) {
-				EnableWindow(handle, false);
-			} else {
-				EnableWindow(handle, true);
-			}
-			if (RandomMapGen.SeedData.Seed == -1) {
-				RandomMapGen.SeedData.Seed = Sim_Random_Pick(0U, 65535U);
-			}
-			RandomMapGen.SeedData.Set_Settings(window);
-
-			bool enable = RandomMapGen.SeedData.Files_Present();
-			handle = GetDlgItem(window, IDC_MAPGEN_LOAD_MAP);
-			if (handle != NULL) {
-				EnableWindow(handle, enable);
-			}
-			handle = GetDlgItem(window, IDC_MAPGEN_DELETE_MAP);
-			if (handle == NULL) {
-				return(0);
-			}
-			EnableWindow(handle, enable);
-			return(0);
-		}
-
-		case WM_COMMAND:
-			switch (LOWORD(wparam)) {
-
-				/*
-				 * Generate the map and accept the dialog.
-				 */
-			case IDOK:
-				RandomMapGen.SeedData.Get_Settings(window);
-				if (Debug_Map) {
-					RandomMapGen.Generate_Random_Map(false, window);
-					Scen->Set_Scenario_Name(Fetch_String(TXT_RANDOM_MAP_DESCRIPTION));
-					Write_Scenario_INI("RandMap.Map", true);
-				} else {
-					if (RandomMapGen.MapPreview == NULL || RandomMapGen.MapPreview->Get_Preview_Surface() == NULL) {
-						RandomMapGen.Generate_Random_Map(true, window);
-						if (Debug_Map) {
-							Scen->Set_Scenario_Name(Fetch_String(TXT_RANDOM_MAP_DESCRIPTION));
-							Write_Scenario_INI("RandMap.Map", true);
-						}
-					}
-				}
-				*state = 1;
-				return(1);
-
-				/*
-				 * Cancel the dialog.
-				 */
-				case IDCANCEL:
-					*state = 2;
-					return(1);
-
-				/*
-				 * Load a saved map seed.
-				 */
-				case IDC_MAPGEN_LOAD_MAP:
-					RandomMapGen.SeedData.Get_Settings(window);
-					if (RandomMapGen.SeedData.LoadOptionsClass::Load() == true) {
-						PostMessageA(window, WM_COMMAND, MAKEWPARAM(IDC_MAPGEN_PREVIEW, BN_CLICKED), (LPARAM)GetDlgItem(window, IDC_MAPGEN_PREVIEW));
-					}
-					RandomMapGen.SeedData.Set_Settings(window);
-					return(0);
-
-				/*
-				 * Save the current map seed.
-				 */
-				case IDC_MAPGEN_SAVE_MAP: {
-					RandomMapGen.SeedData.Get_Settings(window);
-					RandomMapGen.SeedData.MapDescription[0] = '\0';
-					RandomMapGen.SeedData.LoadOptionsClass::Save(RandomMapGen.SeedData.MapDescription);
-
-					bool enable = RandomMapGen.SeedData.Files_Present();
-					HWND handle = GetDlgItem(window, IDC_MAPGEN_LOAD_MAP);
-					if (handle != NULL) {
-						EnableWindow(handle, enable);
-					}
-					handle = GetDlgItem(window, IDC_MAPGEN_DELETE_MAP);
-					if (handle == NULL) {
-						return(0);
-					}
-					EnableWindow(handle, enable);
-					return(0);
-				}
-
-				/*
-				 * Delete the saved map seed.
-				 */
-				case IDC_MAPGEN_DELETE_MAP: {
-					RandomMapGen.SeedData.Get_Settings(window);
-					RandomMapGen.SeedData.LoadOptionsClass::Delete();
-
-					bool enable = RandomMapGen.SeedData.Files_Present();
-					HWND handle = GetDlgItem(window, IDC_MAPGEN_LOAD_MAP);
-					if (handle != NULL) {
-						EnableWindow(handle, enable);
-					}
-					handle = GetDlgItem(window, IDC_MAPGEN_DELETE_MAP);
-					if (handle == NULL) {
-						return(0);
-					}
-					EnableWindow(handle, enable);
-					return(0);
-				}
-
-				/*
-				 * Build and display a preview of the current map seed.
-				 */
-				case IDC_MAPGEN_PREVIEW:
-					RandomMapGen.SeedData.Get_Settings(window);
-					RandomMapGen.Generate_Random_Map(true, window);
-					RandomMapGen.MapPreview->Create_Preview();
-					if (RandomMapGen.MapSeeder != NULL) {
-						delete RandomMapGen.MapSeeder;
-					}
-					RandomMapGen.MapSeeder = new MapSeedClass;
-					memcpy(RandomMapGen.MapSeeder, &RandomMapGen.SeedData, sizeof(MapSeedClass));
-					PostMessageA(window, WM_PAINT, 0, 0);
-					return(0);
-
-				/*
-				 * Randomize the generator settings.
-				 */
-				case IDC_MAPGEN_SURPRISE:
-					RandomMapGen.SeedData.Get_Settings(window);
-					RandomMapGen.SeedData.Randomize();
-					RandomMapGen.SeedData.Set_Settings(window);
-					return(0);
-
-				default:
-					return(0);
-			}
-
-		default:
-			return(0);
-	}
-}
-
-
-/// <summary>
-/// Reads the map generator dialog into these settings.
-/// This routine is called before a preview or a generate, so that whatever the player has
-/// dialed in on the controls becomes the seed the generator works from. The settings taken
-/// off the dialog are run through Fixup_Settings, so an impossible combination can never
-/// reach the generator. The Firestorm settings are cleared away when that addon is absent.
-/// </summary>
-/// <param name="dialog">The map generator dialog to read.</param>
-void MapSeedClass::Get_Settings(HWND dialog)
-{
-	WDTTerritory * wdt = NULL;
-	if (Session.Type == GAME_INTERNET && Session.IsWDT) {
-		wdt = WDT_Get_Territory(Session.WDTTerritory);
-	}
-
-	HWND handle;
-	char str[30];
-
-	handle = GetDlgItem(dialog, IDC_MAPGEN_ENVIRONMENT);
-	Biome = ComboBox_GetItemData(handle, ComboBox_GetCurSel(handle));
-
-	handle = GetDlgItem(dialog, IDC_MAPGEN_TIME_OF_DAY);
-	Time = ComboBox_GetItemData(handle, ComboBox_GetCurSel(handle));
-
-	handle = GetDlgItem(dialog, IDC_MAPGEN_MAP_WIDTH);
-	Width = ComboBox_GetItemData(handle, ComboBox_GetCurSel(handle));
-
-	handle = GetDlgItem(dialog, IDC_MAPGEN_MAP_HEIGHT);
-	Height = ComboBox_GetItemData(handle, ComboBox_GetCurSel(handle));
-
-	handle = GetDlgItem(dialog, IDC_MAPGEN_DIMENSION_EDIT);
-	GetWindowText(handle, str, ARRAY_SIZE(str));
-	Seed = atoi(str);
-
-	handle = GetDlgItem(dialog, IDC_MAPGEN_TIBERIUM_AMOUNT);
-	Tiberium = Slider_GetPos(handle);
-
-	if (wdt != NULL) {
-		NumPlayers = 4;
-	} else {
-		handle = GetDlgItem(dialog, IDC_MAPGEN_PLAYERS);
-		NumPlayers = Slider_GetPos(handle);
-	}
-
-	handle = GetDlgItem(dialog, IDC_MAPGEN_HILLS);
-	Hills = Slider_GetPos(handle);
-
-	handle = GetDlgItem(dialog, IDC_MAPGEN_WATER);
-	WaterAmount = Slider_GetPos(handle);
-
-	handle = GetDlgItem(dialog, IDC_MAPGEN_CLIFFS);
-	Cliffs = Slider_GetPos(handle);
-
-	handle = GetDlgItem(dialog, IDC_MAPGEN_VEGETATION);
-	Vegetation = Slider_GetPos(handle);
-
-	handle = GetDlgItem(dialog, IDC_MAPGEN_CITIES);
-	Cities = Slider_GetPos(handle);
-
-	handle = GetDlgItem(dialog, IDC_MAPGEN_ACCESSIBILITY);
-	Accessibility = Slider_GetPos(handle);
-
-	handle = GetDlgItem(dialog, IDC_MAPGEN_TIBERIUM_FIELDS);
-	TiberiumLayout = Slider_GetPos(handle);
-
-	TiberiumWildlife = 0;
-	VeinholeMonsters = 0;
-	UseIonStorms = false;
-	UseTransitions = false;
-	UseBlueTiberium = false;
-
-	if (Addon_Enabled(ADDON_FIRESTORM)) {
-		handle = GetDlgItem(dialog, IDC_MAPGEN_LIFEFORMS);
-		if (handle != NULL) {
-			TiberiumWildlife = Button_GetCheck(handle) == BST_CHECKED ? 30 : 0;
-		}
-
-		handle = GetDlgItem(dialog, IDC_MAPGEN_VEINHOLES);
-		if (handle != NULL) {
-			VeinholeMonsters = Slider_GetPos(handle);
-		}
-
-		handle = GetDlgItem(dialog, IDC_MAPGEN_ION_STORMS);
-		if (handle != NULL) {
-			UseIonStorms = Button_GetCheck(handle) == BST_CHECKED;
-		}
-
-		handle = GetDlgItem(dialog, IDC_MAPGEN_TRANSITIONS);
-		if (handle != NULL) {
-			UseTransitions = Button_GetCheck(handle) == BST_CHECKED;
-		}
-
-		UseBlueTiberium = (double)Tiberium > 0.75;
-	}
-
-	Fixup_Settings();
-}
-
-
-/// <summary>
-/// Fills the map generator dialog in from these settings.
-/// This routine is the counterpart of Get_Settings, and is called whenever the dialog must
-/// show a different set of options -- when it first appears, after a randomize, and after a
-/// load. In a tournament game the controls are further restricted, or locked outright, to
-/// whatever the territory permits the player to meddle with.
-/// </summary>
-/// <param name="dialog">The map generator dialog to fill in.</param>
-void MapSeedClass::Set_Settings(HWND dialog)
-{
-	static char _win_name[24];
-
-	static int _biome_names[BIOME_COUNT] = {
-		TXT_BIOME_TUNDRA,
-		TXT_BIOME_TAIGA,
-		TXT_BIOME_TEMPERATE,
-		TXT_BIOME_DESERT,
-		TXT_BIOME_MUTATED
-	};
-
-	static int _time_names[TIME_OF_DAY_COUNT] = {
-		TXT_TIME_MORNING,
-		TXT_TIME_AFTERNOON,
-		TXT_TIME_DUSK,
-		TXT_TIME_NIGHT
-	};
-
-	static int _map_size_names[MAPSIZE_COUNT] = {
-		TXT_MAPSIZE_SMALL,
-		TXT_MAPSIZE_MEDIUM,
-		TXT_MAPSIZE_LARGE,
-		TXT_MAPSIZE_VERY_LARGE
-	};
-
-	WDTTerritory *wdt = NULL;
-	if (Session.Type == GAME_INTERNET && Session.IsWDT) {
-		wdt = WDT_Get_Territory(Session.WDTTerritory);
-	}
-
-	Fixup_Settings();
-
-	HWND handle;
-	LRESULT item;
-	int i;
-
-	handle = GetDlgItem(dialog, IDC_MAPGEN_ENVIRONMENT);
-	while (SendMessageA(handle, CB_GETCOUNT, 0, 0) > 0) {
-		SendMessageA(handle, CB_DELETESTRING, 0, 0);
-	}
-	for (i = BIOME_FIRST; i < BIOME_COUNT; i++) {
-		if (i != BIOME_MUTATED || Addon_Enabled(ADDON_FIRESTORM)) {
-			item = SendMessageA(handle, CB_ADDSTRING, 0, (LPARAM)Fetch_String(_biome_names[i]));
-			SendMessageA(handle, CB_SETITEMDATA, item, i);
-		}
-	}
-	item = SendMessageA(handle, CB_FINDSTRING, 0, (LPARAM)Fetch_String(_biome_names[Biome]));
-	SendMessageA(handle, CB_SETCURSEL, item, 0);
-
-	handle = GetDlgItem(dialog, IDC_MAPGEN_TIME_OF_DAY);
-	while (SendMessageA(handle, CB_GETCOUNT, 0, 0) > 0) {
-		SendMessageA(handle, CB_DELETESTRING, 0, 0);
-	}
-	for (i = TIME_OF_DAY_FIRST; i < TIME_OF_DAY_COUNT; i++) {
-		item = SendMessageA(handle, CB_ADDSTRING, 0, (LPARAM)Fetch_String(_time_names[i]));
-		SendMessageA(handle, CB_SETITEMDATA, item, i);
-	}
-	item = SendMessageA(handle, CB_FINDSTRING, 0, (LPARAM)Fetch_String(_time_names[Time]));
-	SendMessageA(handle, CB_SETCURSEL, item, 0);
-
-	handle = GetDlgItem(dialog, IDC_MAPGEN_MAP_WIDTH);
-	while (SendMessageA(handle, CB_GETCOUNT, 0, 0) > 0) {
-		SendMessageA(handle, CB_DELETESTRING, 0, 0);
-	}
-	for (i = 0; i < MAPSIZE_COUNT; i++) {
-		item = SendMessageA(handle, CB_ADDSTRING, 0, (LPARAM)Fetch_String(_map_size_names[i]));
-		SendMessageA(handle, CB_SETITEMDATA, item, i);
-	}
-	item = SendMessageA(handle, CB_FINDSTRING, 0, (LPARAM)Fetch_String(_map_size_names[Width]));
-	SendMessageA(handle, CB_SETCURSEL, item, 0);
-
-	handle = GetDlgItem(dialog, IDC_MAPGEN_MAP_HEIGHT);
-	while (SendMessageA(handle, CB_GETCOUNT, 0, 0) > 0) {
-		SendMessageA(handle, CB_DELETESTRING, 0, 0);
-	}
-	for (i = 0; i < MAPSIZE_COUNT; i++) {
-		item = SendMessageA(handle, CB_ADDSTRING, 0, (LPARAM)Fetch_String(_map_size_names[i]));
-		SendMessageA(handle, CB_SETITEMDATA, item, i);
-	}
-	item = SendMessageA(handle, CB_FINDSTRING, 0, (LPARAM)Fetch_String(_map_size_names[Height]));
-	SendMessageA(handle, CB_SETCURSEL, item, 0);
-
-	handle = GetDlgItem(dialog, IDC_MAPGEN_DIMENSION_EDIT);
-	sprintf(_win_name, "%d", Seed);
-	SetWindowTextA(handle, _win_name);
-	if (wdt != NULL) {
-		EnableWindow(handle, wdt->UserModSeed ? TRUE : FALSE);
-	}
-
-	handle = GetDlgItem(dialog, IDC_MAPGEN_TIBERIUM_AMOUNT);
-	if (wdt != NULL) {
-		Set_Scroll_Bar(handle, wdt->TiberiumAmountMin, wdt->TiberiumAmountMax, Tiberium, wdt->UserModTiberiumAmount);
-
-		CheckDlgButton(dialog, IDC_WDT_1ON1, FALSE);
-		CheckDlgButton(dialog, IDC_WDT_2ON2, TRUE);
-		EnableWindow(GetDlgItem(dialog, IDC_WDT_1ON1), FALSE);
-		EnableWindow(GetDlgItem(dialog, IDC_WDT_2ON2), FALSE);
-	} else {
-		Set_Scroll_Bar(handle, 1, 100, Tiberium, TRUE);
-
-		handle = GetDlgItem(dialog, IDC_MAPGEN_PLAYERS);
-		Set_Scroll_Bar(handle, 2, MAX_PLAYERS, NumPlayers, TRUE);
-	}
-
-	handle = GetDlgItem(dialog, IDC_MAPGEN_HILLS);
-	if (wdt != NULL) {
-		Set_Scroll_Bar(handle, wdt->HillsMin, wdt->HillsMax, Hills, wdt->UserModHills);
-	} else {
-		Set_Scroll_Bar(handle, 0, 100, Hills, TRUE);
-	}
-
-	handle = GetDlgItem(dialog, IDC_MAPGEN_WATER);
-	if (wdt != NULL) {
-		Set_Scroll_Bar(handle, wdt->WaterMin, wdt->WaterMax, WaterAmount, wdt->UserModWater);
-	} else {
-		Set_Scroll_Bar(handle, 0, 100, WaterAmount, TRUE);
-	}
-
-	handle = GetDlgItem(dialog, IDC_MAPGEN_CLIFFS);
-	if (wdt != NULL) {
-		Set_Scroll_Bar(handle, wdt->CliffsMin, wdt->CliffsMax, Cliffs, wdt->UserModCliffs);
-	} else {
-		Set_Scroll_Bar(handle, 0, 100, Cliffs, TRUE);
-	}
-
-	handle = GetDlgItem(dialog, IDC_MAPGEN_VEGETATION);
-	if (wdt != NULL) {
-		Set_Scroll_Bar(handle, wdt->VegetationMin, wdt->VegetationMax, Vegetation, wdt->UserModVegetation);
-	} else {
-		Set_Scroll_Bar(handle, 0, 100, Vegetation, TRUE);
-	}
-
-	handle = GetDlgItem(dialog, IDC_MAPGEN_CITIES);
-	if (wdt != NULL) {
-		Set_Scroll_Bar(handle, wdt->CitiesMin, wdt->CitiesMax, Cities, wdt->UserModCities);
-	} else {
-		Set_Scroll_Bar(handle, 0, 100, Cities, TRUE);
-	}
-
-	handle = GetDlgItem(dialog, IDC_MAPGEN_TIBERIUM_FIELDS);
-	if (wdt != NULL) {
-		Set_Scroll_Bar(handle, wdt->TiberiumFieldsMin, wdt->TiberiumFieldsMax, TiberiumLayout, wdt->UserModTiberiumFields);
-	} else {
-		Set_Scroll_Bar(handle, 0, 100, TiberiumLayout, TRUE);
-	}
-
-	handle = GetDlgItem(dialog, IDC_MAPGEN_ACCESSIBILITY);
-	if (wdt != NULL) {
-		Set_Scroll_Bar(handle, wdt->AccessibilityMin, wdt->AccessibilityMax, Accessibility, wdt->UserModAccessability);
-
-		EnableWindow(GetDlgItem(dialog, IDC_MAPGEN_ENVIRONMENT), wdt->UserModBiome ? TRUE : FALSE);
-		EnableWindow(GetDlgItem(dialog, IDC_MAPGEN_TIME_OF_DAY), wdt->UserModTime ? TRUE : FALSE);
-		EnableWindow(GetDlgItem(dialog, IDC_MAPGEN_MAP_WIDTH), wdt->UserModWidth ? TRUE : FALSE);
-		EnableWindow(GetDlgItem(dialog, IDC_MAPGEN_MAP_HEIGHT), wdt->UserModHeight ? TRUE : FALSE);
-
-		Set_Checkbox(GetDlgItem(dialog, IDC_MAPGEN_LIFEFORMS), TiberiumWildlife > 0, wdt->UserModTiberiumCreatures);
-
-		Set_Scroll_Bar(GetDlgItem(dialog, IDC_MAPGEN_VEINHOLES), 0, 5, VeinholeMonsters, wdt->UserModVeinholeMonsters);
-
-		Set_Checkbox(GetDlgItem(dialog, IDC_MAPGEN_TRANSITIONS), UseTransitions, wdt->UserModTimeTransitions);
-
-		Set_Checkbox(GetDlgItem(dialog, IDC_MAPGEN_ION_STORMS), UseIonStorms, TRUE);
-
-		if (!wdt->UserModBiome && !wdt->UserModTime && !wdt->UserModCliffs && !wdt->UserModAccessability &&
-			!wdt->UserModHills && !wdt->UserModTiberiumAmount && !wdt->UserModTiberiumFields && !wdt->UserModWater &&
-			!wdt->UserModVegetation && !wdt->UserModCities && !wdt->UserModWidth && !wdt->UserModHeight &&
-			!wdt->UserModVeinholeMonsters) {
-			EnableWindow(GetDlgItem(dialog, IDC_MAPGEN_SURPRISE), FALSE);
-		}
-
-	} else {
-
-		Set_Scroll_Bar(handle, 0, 100, Accessibility, TRUE);
-
-		Set_Checkbox(GetDlgItem(dialog, IDC_MAPGEN_LIFEFORMS), TiberiumWildlife > 0, TRUE);
-
-		Set_Scroll_Bar(GetDlgItem(dialog, IDC_MAPGEN_VEINHOLES), 0, 5, VeinholeMonsters, TRUE);
-
-		Set_Checkbox(GetDlgItem(dialog, IDC_MAPGEN_TRANSITIONS), UseTransitions, TRUE);
-
-		Set_Checkbox(GetDlgItem(dialog, IDC_MAPGEN_ION_STORMS), UseIonStorms, TRUE);
-	}
-
-	InvalidateRect(dialog, 0, 0);
-}
-
-
-/// <summary>
-/// Sets up one of the map generation sliders.
-/// This routine is used by Set_Settings to point a slider at the span of values its setting
-/// is permitted to take. A setting with nothing left to choose between is shown disabled
-/// rather than hidden, so the dialog keeps its shape.
-/// </summary>
-/// <param name="handle">The slider control to set up.</param>
-/// <param name="min">The lowest value the slider may be dragged to.</param>
-/// <param name="max">The highest value the slider may be dragged to.</param>
-/// <param name="position">Where the thumb should sit.</param>
-/// <param name="enable">Should the player be allowed to move this slider?</param>
-void MapSeedClass::Set_Scroll_Bar(HWND handle, unsigned int min, unsigned int max, int position, bool enable)
-{
-	if (max <= min) {
-		EnableWindow(handle, FALSE);
-		Slider_SetRange(handle, 0, 100);
-		Slider_SetPos(handle, position);
-	} else {
-		EnableWindow(handle, enable);
-		Slider_SetRange(handle, min, max);
-		Slider_SetPos(handle, position);
-	}
-}
-
-
-/// <summary>
-/// Sets up one of the map generation checkboxes.
-/// This routine is the companion of Set_Scroll_Bar, and is used by Set_Settings to show a
-/// setting the dialog offers as a simple yes or no. A setting the player is not allowed to
-/// touch is shown disabled rather than hidden, so the dialog keeps its shape.
-/// </summary>
-/// <param name="handle">The checkbox control to set up.</param>
-/// <param name="state">Should the box be shown checked?</param>
-/// <param name="enable">Should the player be allowed to change this setting?</param>
-void MapSeedClass::Set_Checkbox(HWND handle, bool state, bool enable)
-{
-	Button_SetCheck(handle, state != 0);
-	Button_Enable(handle, enable);
 }
 
 
@@ -4198,11 +3673,10 @@ void MapSeedClass::Fixup_WDT_Settings(void)
 
 
 /// <summary>
-/// Forces every map generation setting within its legal range.
-/// This routine is called whenever the settings may have been tampered with -- after the
-/// dialog is read, after a randomize, and after a load -- so that the generator itself never
-/// has to defend against a nonsensical value. A tournament territory gets to narrow the
-/// limits further, and the mutated biome is only allowed when the Firestorm addon is here.
+/// Clamps every map generation setting to its legal range. Call it after anything changes the
+/// settings: reading the screen, a randomize, or a load. A tournament territory narrows the
+/// ranges further; without the Firestorm addon, the mutated biome becomes temperate and the
+/// other Firestorm settings are cleared.
 /// </summary>
 void MapSeedClass::Fixup_Settings(void)
 {
@@ -4228,6 +3702,16 @@ void MapSeedClass::Fixup_Settings(void)
 
 	if (Biome == BIOME_MUTATED && !Addon_Enabled(ADDON_FIRESTORM)) {
 		Biome = BIOME_TEMPERATE;
+	}
+
+	if (Addon_Enabled(ADDON_FIRESTORM)) {
+		UseBlueTiberium = true;
+	} else {
+		TiberiumWildlife = 0;
+		VeinholeMonsters = 0;
+		UseIonStorms = false;
+		UseTransitions = false;
+		UseBlueTiberium = false;
 	}
 
 	if (Time >= TIME_OF_DAY_COUNT) {
@@ -4368,7 +3852,7 @@ bool MapSeedClass::Save(const char * name)
 	}
 
 	MapDescription[0] = 0;
-	if (BASECLASS::Save(MapDescription)) {
+	if (BASECLASS::Save(MapDescription, sizeof(MapDescription))) {
 		return(true);
 	}
 	return(false);
@@ -4476,31 +3960,41 @@ bool MapSeedClass::Load_File(const char * file_name)
 		INIClass ini;
 
 		if (ini.Load(file)) {
-			memset(MapDescription, 0, sizeof(MapDescription));
-			ini.Get_String("RandomMap", "Description", Fetch_String(TXT_RANDOM_MAP_DESCRIPTION), MapDescription, sizeof(MapDescription));
-			Width = ini.Get_Int("RandomMap", "Width", Width);
-			Height = ini.Get_Int("RandomMap", "Height", Height);
-			NumPlayers = ini.Get_Int("RandomMap", "NumPlayers", NumPlayers);
-			Seed = ini.Get_Int("RandomMap", "Seed", Seed);
-			Biome = ini.Get_Int("RandomMap", "Biome", Biome);
-			Time = ini.Get_Int("RandomMap", "Time", Time);
-			Cliffs = ini.Get_Int("RandomMap", "RegionSize", Cliffs);
-			Hills = ini.Get_Int("RandomMap", "Ruggedness", Hills);
-			Accessibility = ini.Get_Int("RandomMap", "Accessibility", Accessibility);
-			WaterAmount = ini.Get_Int("RandomMap", "WaterAmount", WaterAmount);
-			Tiberium = ini.Get_Int("RandomMap", "Tiberium", Tiberium);
-			TiberiumLayout = ini.Get_Int("RandomMap", "TiberiumLayout", TiberiumLayout);
-			Vegetation = ini.Get_Int("RandomMap", "Vegetation", Vegetation);
-			Cities = ini.Get_Int("RandomMap", "UrbanPresence", Cities);
-			VeinholeMonsters = ini.Get_Int("RandomMap", "VeinholeMonsters", VeinholeMonsters);
-			TiberiumWildlife = ini.Get_Int("RandomMap", "TiberiumWildlife", TiberiumWildlife);
-			UseIonStorms = ini.Get_Bool("RandomMap", "UseIonStorms", UseIonStorms);
-			UseBlueTiberium = ini.Get_Bool("RandomMap", "UseBlueTiberium", UseBlueTiberium);
-			UseTransitions = ini.Get_Bool("RandomMap", "UseTransitions", UseTransitions);
+			Read_INI(ini);
 			return(true);
 		}
 	}
 	return(false);
+}
+
+
+/// <summary>
+/// Takes the map generator settings from the database's [RandomMap] section. Any setting the
+/// section leaves out takes its default, and nothing is held to its range here.
+/// </summary>
+void MapSeedClass::Read_INI(INIClass const & ini)
+{
+	Reset_Settings();
+	ini.Get_String("RandomMap", "Description", Fetch_String(TXT_RANDOM_MAP_DESCRIPTION), MapDescription, sizeof(MapDescription));
+	Width = ini.Get_Int("RandomMap", "Width", Width);
+	Height = ini.Get_Int("RandomMap", "Height", Height);
+	NumPlayers = ini.Get_Int("RandomMap", "NumPlayers", NumPlayers);
+	Seed = ini.Get_Int("RandomMap", "Seed", Seed);
+	Biome = ini.Get_Int("RandomMap", "Biome", Biome);
+	Time = ini.Get_Int("RandomMap", "Time", Time);
+	Cliffs = ini.Get_Int("RandomMap", "RegionSize", Cliffs);
+	Hills = ini.Get_Int("RandomMap", "Ruggedness", Hills);
+	Accessibility = ini.Get_Int("RandomMap", "Accessibility", Accessibility);
+	WaterAmount = ini.Get_Int("RandomMap", "WaterAmount", WaterAmount);
+	Tiberium = ini.Get_Int("RandomMap", "Tiberium", Tiberium);
+	TiberiumLayout = ini.Get_Int("RandomMap", "TiberiumLayout", TiberiumLayout);
+	Vegetation = ini.Get_Int("RandomMap", "Vegetation", Vegetation);
+	Cities = ini.Get_Int("RandomMap", "UrbanPresence", Cities);
+	VeinholeMonsters = ini.Get_Int("RandomMap", "VeinholeMonsters", VeinholeMonsters);
+	TiberiumWildlife = ini.Get_Int("RandomMap", "TiberiumWildlife", TiberiumWildlife);
+	UseIonStorms = ini.Get_Bool("RandomMap", "UseIonStorms", UseIonStorms);
+	UseBlueTiberium = ini.Get_Bool("RandomMap", "UseBlueTiberium", UseBlueTiberium);
+	UseTransitions = ini.Get_Bool("RandomMap", "UseTransitions", UseTransitions);
 }
 
 
@@ -4648,7 +4142,7 @@ double NormalDistribution::operator ()(void)
 		s = v * v + u * u;
 	} while (s >= 1.0 || s == 0.0);
 
-	double l = log(s);
+	double l = DetMath::log(s);
 	s = std::sqrt((-l - l) / s);
 	Spare = s * v;
 	HasSpare = true;
@@ -4710,10 +4204,11 @@ double Sample_Truncated_Normal(double mean, double scale, double lower_bound, do
 /// </summary>
 /// <param name="full_init">Should the scenario be rebuilt from scratch and the preview redrawn
 /// between phases?</param>
-/// <param name="dialog">The map generator dialog to repaint as the preview is refreshed.</param>
-void MapGeneratorClass::Generate_Random_Map(bool full_init, HWND dialog)
+/// <param name="scenario">A map file that asked to be generated. Its sections apply where the
+/// generator writes none of its own, and the generator writes into it.</param>
+/// <returns>How the scenario read back; anything but Ok leaves the map ungenerated.</returns>
+ScenarioState MapGeneratorClass::Generate_Random_Map(bool full_init, CCINIClass * scenario)
 {
-
 	if (RMGCallback != NULL) RMGCallback();
 
 	RMGRandom = Random2Class(SeedData.Seed);
@@ -4731,7 +4226,11 @@ void MapGeneratorClass::Generate_Random_Map(bool full_init, HWND dialog)
 
 	DebugString("RMG: Init random map\n");
 
-	Init_Map(full_init);
+	ScenarioState const state = Init_Map(full_init, scenario);
+	if (state != ScenarioState::Ok) {
+		Progress.End_Dialog();
+		return(state);
+	}
 
 	if (RMGCallback != NULL) RMGCallback();
 
@@ -4739,7 +4238,6 @@ void MapGeneratorClass::Generate_Random_Map(bool full_init, HWND dialog)
 
 	if (full_init) {
 		RandomMapGen.MapPreview->Create_Preview();
-		SendMessage(dialog, WM_PAINT, 0, 0);
 	}
 
 	if (RMGCallback != NULL) RMGCallback();
@@ -4756,7 +4254,6 @@ void MapGeneratorClass::Generate_Random_Map(bool full_init, HWND dialog)
 
 	if (full_init) {
 		RandomMapGen.MapPreview->Create_Preview();
-		SendMessage(dialog, WM_PAINT, 0, 0);
 	}
 
 	if (RMGCallback != NULL) RMGCallback();
@@ -4772,7 +4269,6 @@ void MapGeneratorClass::Generate_Random_Map(bool full_init, HWND dialog)
 
 	if (full_init) {
 		RandomMapGen.MapPreview->Create_Preview();
-		SendMessage(dialog, WM_PAINT, 0, 0);
 	}
 
 	if (RMGCallback != NULL) RMGCallback();
@@ -4799,7 +4295,6 @@ void MapGeneratorClass::Generate_Random_Map(bool full_init, HWND dialog)
 
 	if (full_init) {
 		RandomMapGen.MapPreview->Create_Preview();
-		SendMessage(dialog, WM_PAINT, 0, 0);
 	}
 
 	if (RMGCallback != NULL) RMGCallback();
@@ -4860,7 +4355,6 @@ void MapGeneratorClass::Generate_Random_Map(bool full_init, HWND dialog)
 
 	if (full_init) {
 		RandomMapGen.MapPreview->Create_Preview();
-		SendMessage(dialog, WM_PAINT, 0, 0);
 	}
 
 	if (RMGCallback != NULL) RMGCallback();
@@ -4879,7 +4373,6 @@ void MapGeneratorClass::Generate_Random_Map(bool full_init, HWND dialog)
 
 	if (full_init) {
 		RandomMapGen.MapPreview->Create_Preview();
-		SendMessage(dialog, WM_PAINT, 0, 0);
 	}
 
 	if (RMGCallback != NULL) RMGCallback();
@@ -4903,7 +4396,6 @@ void MapGeneratorClass::Generate_Random_Map(bool full_init, HWND dialog)
 
 	if (full_init) {
 		RandomMapGen.MapPreview->Create_Preview();
-		SendMessage(dialog, WM_PAINT, 0, 0);
 	}
 
 	if (RMGCallback != NULL) RMGCallback();
@@ -4926,7 +4418,6 @@ void MapGeneratorClass::Generate_Random_Map(bool full_init, HWND dialog)
 
 	if (full_init) {
 		RandomMapGen.MapPreview->Create_Preview();
-		SendMessage(dialog, WM_PAINT, 0, 0);
 	}
 
 	ScenarioInit--;
@@ -4975,6 +4466,7 @@ void MapGeneratorClass::Generate_Random_Map(bool full_init, HWND dialog)
 	DebugString("RMG: Done\n");
 
 	Progress.End_Dialog();
+	return(ScenarioState::Ok);
 }
 
 
@@ -5017,7 +4509,10 @@ void MapGeneratorClass::Cleanup(void)
 /// objects, houses and theater data -- which is what the generator dialog does between previews.
 /// </summary>
 /// <param name="full_init">Should the whole scenario and theater be rebuilt from scratch?</param>
-void MapGeneratorClass::Init_Map(bool full_init)
+/// <param name="scenario">A scenario file that asked to be generated, as Generate_Random_Map
+/// describes.</param>
+/// <returns>How the scenario read back, always Ok for a full initialization.</returns>
+ScenarioState MapGeneratorClass::Init_Map(bool full_init, CCINIClass * scenario)
 {
 	int biome = SeedData.Biome;
 
@@ -5075,12 +4570,12 @@ void MapGeneratorClass::Init_Map(bool full_init)
 	LocalWidth = (int)std::lerp((double)_width_min[size_index], (double)_width_max[size_index], (double)width_frac);
 	LocalHeight = (int)std::lerp((double)_height_min[size_index], (double)_height_max[size_index], (double)height_frac);
 
-	CCINIClass ini;
+	// The entries written below replace any a requesting scenario file gave for the same keys.
+	CCINIClass generated;
+	CCINIClass & ini = scenario != NULL ? *scenario : generated;
 
 	Rect size(0, 0, LocalWidth + 4, LocalHeight + 12);
 	Rect lsize(2, 5, LocalWidth, LocalHeight);
-
-	ini.Clear();
 
 	CellHeight = 4;
 
@@ -5092,9 +4587,9 @@ void MapGeneratorClass::Init_Map(bool full_init)
 	ini.Put_String(HouseTypes[HOUSE_GOOD]->IniName, "TechLevel", "0");
 	ini.Put_String("Basic", "Player", HouseTypes[HOUSE_GOOD]->IniName);
 	ini.Put_Float("Lighting", "Ambient", tod * scale);
-	ini.Put_Float("Lighting", "RedTint", 1.0);
-	ini.Put_Float("Lighting", "GreenTint", 1.0);
-	ini.Put_Float("Lighting", "BlueTint", 1.0);
+	ini.Put_Float("Lighting", "Red", 1.0);
+	ini.Put_Float("Lighting", "Green", 1.0);
+	ini.Put_Float("Lighting", "Blue", 1.0);
 	ini.Put_Float("Lighting", "Ground", 0.0);
 	ini.Put_Float("Lighting", "Level", 0.01);
 
@@ -5112,7 +4607,12 @@ void MapGeneratorClass::Init_Map(bool full_init)
 		if (Debug_Map) {
 			Clear_Scenario();
 		}
-		Read_Scenario_INI(ini, true);
+		ScenarioState const state = Read_Scenario_INI(ini, true);
+		if (state != ScenarioState::Ok) {
+			DebugString("RMG: The scenario did not read back cleanly.\n");
+			ScenarioInit--;
+			return(state);
+		}
 		Fill_In_Data();
 		Cell c;
 		c.Y = Map.PlayRect.Width / 2 + Map.PlayRect.Height / 2;
@@ -5278,11 +4778,7 @@ void MapGeneratorClass::Init_Map(bool full_init)
 			if (RMGCallback != NULL) RMGCallback();
 
 			TerrainTypeClass::Init(Scen->Theater);
-			if (Scen->Theater != LastTheater) {
-				IsometricTileTypeClass::Read_Control_File(Scen->Theater, true);
-			} else {
-				IsometricTileTypeClass::Clear_Use_Counts();
-			}
+			IsometricTileTypeClass::Read_Control_File(Scen->Theater, true);
 
 			OverlayTypeClass::Init(Scen->Theater);
 
@@ -5312,7 +4808,7 @@ void MapGeneratorClass::Init_Map(bool full_init)
 
 	if (RMGCallback != NULL) RMGCallback();
 
-	delete RMGCellData;
+	delete [] RMGCellData;
 
 	RMGCellData = new MapRegionClass::CellData[MapCellStride * MapCellStride];
 
@@ -5384,6 +4880,7 @@ void MapGeneratorClass::Init_Map(bool full_init)
 	}
 
 	Update_Progress(50);
+	return(ScenarioState::Ok);
 }
 
 
@@ -5510,8 +5007,7 @@ bool MapGeneratorClass::Seed_Lake(const Cell & cell)
 		return(false);
 	}
 
-	CellNode *nodes = new CellNode[std::max((2 * spread_limit) + 2, 100)];
-	PriorityQueueClass<CellNode> *queue = new PriorityQueueClass<CellNode>(std::max((2 * spread_limit) + 2, 100));
+	PriorityQueueClass<CellNode> queue(std::max((2 * spread_limit) + 2, 100));
 
 	Map.Reset_Iterator();
 	CellClass *iter = Map.Iterate();
@@ -5578,21 +5074,21 @@ bool MapGeneratorClass::Seed_Lake(const Cell & cell)
 	double mean = (double)(spread_limit / 3);
 	int spread_count = (int)Sample_Truncated_Normal(mean, scale, 75.0, (double)max_spread);
 
-	queue->Clear();
+	queue.Clear();
 
-	int marker_index = 1;
-	nodes[0].Element = seed_cell;
-	nodes[0].Score = 0.0f;
+	CellNode seed_node;
+	seed_node.Element = seed_cell;
+	seed_node.Score = 0.0f;
 	Set_Cell_Data_Spread(seed_cell, WorkingRegionID);
-	queue->Insert(nodes[0]);
+	queue.Insert(seed_node);
 
 	DynamicVectorClass<Cell> cells;
 	cells.Set_Growth_Step(2000);
 
-	CellNode *node = queue->Extract_Min();
+	std::optional<CellNode> node = queue.Extract_Min();
 	if (spread_count > 0) {
 		do {
-			if (node == NULL) {
+			if (!node) {
 				break;
 			}
 			if (!success) {
@@ -5610,7 +5106,6 @@ bool MapGeneratorClass::Seed_Lake(const Cell & cell)
 
 			cells.Add(cellptr->CellID);
 
-			CellNode *newnode = &nodes[marker_index];
 			for (FacingType dir = FACING_FIRST; dir < FACING_COUNT; dir = FacingType(dir + FACING_90)) {
 				Cell newcell = Adjacent_Cell(node->Element, dir);
 				if (My_In_Radar(newcell)) {
@@ -5620,22 +5115,22 @@ bool MapGeneratorClass::Seed_Lake(const Cell & cell)
 							success = false;
 						}
 					} else {
-						newnode->Element = newcell;
-						newnode->Score = Get_Spread_Score(seed_cell, newcell, seeded_count);
+						CellNode newnode;
+						newnode.Element = newcell;
+						newnode.Score = Get_Spread_Score(seed_cell, newcell, seeded_count);
 						Set_Cell_Data_Spread(newcell, WorkingRegionID);
-						marker_index++;
-						queue->Insert(*newnode++);
+						queue.Insert(newnode);
 					}
 				}
 			}
 
 			seeded_count++;
-			node = queue->Extract_Min();
+			node = queue.Extract_Min();
 		} while (seeded_count < spread_count);
 	}
 
-	CellNode *remaining = queue->Extract_Min();
-	while (remaining != NULL) {
+	std::optional<CellNode> remaining = queue.Extract_Min();
+	while (remaining) {
 		if (!success) {
 			break;
 		}
@@ -5654,7 +5149,7 @@ bool MapGeneratorClass::Seed_Lake(const Cell & cell)
 			success = false;
 		}
 
-		remaining = queue->Extract_Min();
+		remaining = queue.Extract_Min();
 		seeded_count++;
 	}
 
@@ -5673,7 +5168,7 @@ bool MapGeneratorClass::Seed_Lake(const Cell & cell)
 						int swamp_count = Pick_Random_UInt(0, 2);
 
 						for (int i = 0; i < swamp_count; i++) {
-							Generate_Swamp(cells, seeded_count, nodes, queue);
+							Generate_Swamp(cells, seeded_count);
 						}
 					}
 				}
@@ -5681,8 +5176,6 @@ bool MapGeneratorClass::Seed_Lake(const Cell & cell)
 		}
 	}
 
-	delete queue;
-	delete[] nodes;
 
 	if (success) {
 		SeededWaterAmount += seeded_count;
@@ -5704,9 +5197,7 @@ bool MapGeneratorClass::Seed_Lake(const Cell & cell)
 /// <param name="cells">The water cells the swamp may claim.</param>
 /// <param name="last">The size of the water body, which decides how far the swamp may
 /// spread.</param>
-/// <param name="nodes">Scratch storage for the spread.</param>
-/// <param name="queue">The queue that orders the spread.</param>
-void MapGeneratorClass::Generate_Swamp(DynamicVectorClass<Cell> &cells, int last, CellNode *nodes, PriorityQueueClass<CellNode> *queue)
+void MapGeneratorClass::Generate_Swamp(DynamicVectorClass<Cell> &cells, int last)
 {
 	Cell swamp_origin = CELL_NONE;
 	int tries = 0;
@@ -5736,39 +5227,40 @@ void MapGeneratorClass::Generate_Swamp(DynamicVectorClass<Cell> &cells, int last
 	int min_spread = std::min(last / 8, 50);
 
 	int spread_count = Pick_Random_UInt(min_spread, max_spread);
-	queue->Clear();
+	PriorityQueueClass<CellNode> queue(std::max((2 * spread_count) + 2, 100));
 
 	int marker_index = 1;
-	nodes[0].Element = swamp_origin;
-	nodes[0].Score = 0;
-	queue->Insert(nodes[0]);
+	CellNode seed_node;
+	seed_node.Element = swamp_origin;
+	seed_node.Score = 0;
+	queue.Insert(seed_node);
 
-	CellNode * node = queue->Extract_Min();
+	std::optional<CellNode> node = queue.Extract_Min();
 	int spread_step = 0;
-	while (spread_step < spread_count && node != NULL) {
+	while (spread_step < spread_count && node) {
 		CellClass * cptr = &Map[node->Element];
 		cptr->ITType = IsometricTileTypeClass::SwampTile;
 		cptr->SubTile = 0;
 		swamp_cells.Add(cptr->CellID);
 
-		CellNode * newnode = &nodes[marker_index];
 		for (FacingType dir = FACING_FIRST; dir < FACING_COUNT; dir = FacingType(dir + FACING_90)) {
 			Cell newcell = Adjacent_Cell(node->Element, dir);
 			if (My_In_Radar(newcell)) {
 				MapRegionClass::CellData & data = MapRegionClass::Get_Cell_Data(newcell);
 				CellClass * newcellptr = &Map[newcell];
 				if (newcellptr->ITType >= IsometricTileTypeClass::WaterSet && newcellptr->ITType < IsometricTileTypeClass::WaterSet + WATER_COUNT) {
-					newnode->Element = newcell;
-					newnode->Score = Get_Spread_Score(swamp_origin, newcell, spread_step);
+					CellNode newnode;
+					newnode.Element = newcell;
+					newnode.Score = Get_Spread_Score(swamp_origin, newcell, spread_step);
 					data.SpreadID = WorkingRegionID;
 					marker_index++;
-					queue->Insert(*newnode++);
+					queue.Insert(newnode);
 				}
 			}
 		}
 
 		spread_step++;
-		node = queue->Extract_Min();
+		node = queue.Extract_Min();
 	}
 
 	int i;
@@ -5871,8 +5363,7 @@ bool MapGeneratorClass::Seed_Arctic_Lake(const Cell & cell)
 		return(false);
 	}
 
-	CellNode *nodes = new CellNode[std::max((2 * spread_limit) + 2, 100)];
-	PriorityQueueClass<CellNode> *queue = new PriorityQueueClass<CellNode>(std::max((2 * spread_limit) + 2, 100));
+	PriorityQueueClass<CellNode> queue(std::max((2 * spread_limit) + 2, 100));
 
 	Map.Reset_Iterator();
 	CellClass *cptr = Map.Iterate();
@@ -5915,20 +5406,20 @@ bool MapGeneratorClass::Seed_Arctic_Lake(const Cell & cell)
 
 	int spread_count = (int)Sample_Truncated_Normal(mean, scale, 75.0, (double)max_spread);
 
-	queue->Clear();
+	queue.Clear();
 
-	int marker_index = 1;
-	nodes[0].Element = seed_cell;
-	nodes[0].Score = 0.0f;
+	CellNode seed_node;
+	seed_node.Element = seed_cell;
+	seed_node.Score = 0.0f;
 	Set_Cell_Data_Spread(seed_cell, WorkingRegionID);
-	queue->Insert(nodes[0]);
+	queue.Insert(seed_node);
 
-	CellNode *node = queue->Extract_Min();
+	std::optional<CellNode> node = queue.Extract_Min();
 
 	DynamicVectorClass<Cell> *ice_cells = new DynamicVectorClass<Cell>();
 	ice_cells->Set_Growth_Step(spread_count + 1);
 
-	while (seeded_count < spread_count && node != NULL) {
+	while (seeded_count < spread_count && node) {
 		Set_Cell_Data_Region(node->Element, WorkingRegionID);
 
 		CellClass *node_cellptr = &Map[node->Element];
@@ -5937,7 +5428,6 @@ bool MapGeneratorClass::Seed_Arctic_Lake(const Cell & cell)
 		node_cellptr->IsIceGrowthAllowed = true;
 		ice_cells->Add(node_cellptr->Fetch_CellID());
 
-		CellNode *newnode = &nodes[marker_index];
 		for (FacingType dir = FACING_FIRST; dir < FACING_COUNT; dir = FacingType(dir + FACING_90)) {
 			Cell newcell = Adjacent_Cell(node->Element, dir);
 
@@ -5948,11 +5438,11 @@ bool MapGeneratorClass::Seed_Arctic_Lake(const Cell & cell)
 					if (!data.RegionID && data.SpreadID != WorkingRegionID) {
 						CellClass *newcellptr = &Map[newcell];
 						if (newcellptr->Is_Tile_Clear()) {
-							newnode->Element = newcell;
-							newnode->Score = Get_Spread_Score(seed_cell, newcell, seeded_count);
+							CellNode newnode;
+							newnode.Element = newcell;
+							newnode.Score = Get_Spread_Score(seed_cell, newcell, seeded_count);
 							Set_Cell_Data_Spread(newcell, WorkingRegionID);
-							marker_index++;
-							queue->Insert(*newnode++);
+							queue.Insert(newnode);
 						}
 					}
 				}
@@ -5960,11 +5450,11 @@ bool MapGeneratorClass::Seed_Arctic_Lake(const Cell & cell)
 		}
 
 		seeded_count++;
-		node = queue->Extract_Min();
+		node = queue.Extract_Min();
 	}
 
-	CellNode *remaining = queue->Extract_Min();
-	while (remaining != NULL) {
+	std::optional<CellNode> remaining = queue.Extract_Min();
+	while (remaining) {
 		if (!success) {
 			break;
 		}
@@ -5982,15 +5472,13 @@ bool MapGeneratorClass::Seed_Arctic_Lake(const Cell & cell)
 			ice_cells->Add(cellptr->CellID);
 		}
 
-		remaining = queue->Extract_Min();
+		remaining = queue.Extract_Min();
 		seeded_count++;
 	}
 
 	Seed_Ice(*ice_cells, (IsometricTileType)(IsometricTileTypeClass::Ice1Set + ICE_CRACKED));
 	Seed_Ice(*ice_cells, (IsometricTileType)(IsometricTileTypeClass::Ice1Set + ICE_EDGE));
 
-	delete queue;
-	delete[] nodes;
 	delete ice_cells;
 
 	if (success) {
@@ -6017,8 +5505,7 @@ void MapGeneratorClass::Seed_Ice(DynamicVectorClass<Cell> & cells, IsometricTile
 
 	int seed_count = Pick_Random_UInt(0, 15);
 
-	CellNode * nodes = new CellNode[std::max(cells.Count() * 2, 64)];
-	PriorityQueueClass<CellNode> * queue = new PriorityQueueClass<CellNode>(std::max(cells.Count() * 2, 64));
+	PriorityQueueClass<CellNode> queue(std::max(cells.Count() * 2, 64));
 
 	for (int i = cells.Count() - 1; i >= 0; i--) {
 		MapRegionClass::Get_Cell_Data(cells[i]).Iced = false;
@@ -6028,47 +5515,44 @@ void MapGeneratorClass::Seed_Ice(DynamicVectorClass<Cell> & cells, IsometricTile
 		int spread_step = 0;
 		int spread_limit = std::max(4, cells.Count() / 20);
 		int spread_count = Pick_Random_UInt(3, spread_limit);
-		queue->Clear();
+		queue.Clear();
 
 		int seed_index = Pick_Random_UInt(0, cells.Count() - 1);
-		int node_count = 1;
 		Cell seed_cell = cells[seed_index];
-		nodes[0].Element = seed_cell;
-		nodes[0].Score = 0.0f;
+		CellNode seed_node;
+		seed_node.Element = seed_cell;
+		seed_node.Score = 0.0f;
 
 		MapRegionClass::Get_Cell_Data(seed_cell).Iced = true;
-		queue->Insert(nodes[0]);
+		queue.Insert(seed_node);
 
-		CellNode * node = queue->Extract_Min();
-		while (spread_step < spread_count && node != NULL) {
+		std::optional<CellNode> node = queue.Extract_Min();
+		while (spread_step < spread_count && node) {
 			Map[node->Element].ITType = (IsometricTileType)last;
 
-			CellNode * newnode = &nodes[node_count];
 			for (FacingType dir = FACING_FIRST; dir < FACING_COUNT; dir = FacingType(dir + FACING_90)) {
 				Cell newcell = Adjacent_Cell(node->Element, dir);
 				if (My_In_Radar(newcell)) {
 					CellClass * newcellptr = &Map[newcell];
 					MapRegionClass::CellData & data = MapRegionClass::Get_Cell_Data(newcell);
 					if (newcellptr->Is_Tile_Ice() && !data.Iced) {
-						newnode->Element = newcell;
-						newnode->Score = Get_Ice_Score(seed_cell, newcell, rand_scale);
+						CellNode newnode;
+						newnode.Element = newcell;
+						newnode.Score = Get_Ice_Score(seed_cell, newcell, rand_scale);
 						data.Iced = true;
-						node_count++;
-						queue->Insert(*newnode++);
+						queue.Insert(newnode);
 					}
 				}
 			}
 
 			spread_step++;
-			node = queue->Extract_Min();
+			node = queue.Extract_Min();
 		}
 
 		seed_count--;
 	}
 
-	delete[] nodes;
 
-	delete queue;
 }
 
 
@@ -6214,8 +5698,8 @@ bool MapGeneratorClass::Seed_River(const Cell & cell, double start_angle, bool i
 	double stop_roll = 1.0;
 	while (My_In_Radar(Cell((int)cur_x, (int)cur_y)) && success) {
 
-		double step_y = std::cos(cur_angle);
-		double step_x = std::sin(cur_angle);
+		double step_y = DetMath::cos(cur_angle);
+		double step_x = DetMath::sin(cur_angle);
 
 		int span = (int)(width + 0.5);
 		bool x_run = true;
@@ -6477,8 +5961,8 @@ bool MapGeneratorClass::Seed_Arctic_River(const Cell & cell, double start_angle)
 
 	while (My_In_Radar(Cell((int)cur_x, (int)cur_y)) && success) {
 
-		double step_y = std::cos(cur_angle);
-		double step_x = std::sin(cur_angle);
+		double step_y = DetMath::cos(cur_angle);
+		double step_x = DetMath::sin(cur_angle);
 
 		int span = (int)(length + 0.5);
 		double px = cur_x - step_x * (double)(span - 1) * 0.5;
@@ -7247,10 +6731,8 @@ DynamicVectorClass<Cell> *MapGeneratorClass::Build_Region_Border_Cell_List(int i
 /// <returns>True if the region grew without colliding with another region.</returns>
 bool MapGeneratorClass::Grow_Water_Region(int region_id, float spread_scale, Rect const & bounds, Cell const & origin, bool claim_frontier)
 {
-	CellNode * nodes = new CellNode[std::max(2 * LocalHeight * LocalWidth, 100)];
-	PriorityQueueClass<CellNode> * queue = new PriorityQueueClass<CellNode>(std::max(2 * LocalHeight * LocalWidth, 100));
+	PriorityQueueClass<CellNode> queue(std::max(2 * LocalHeight * LocalWidth, 100));
 
-	int marker_index = 0;
 	bool result_flag = true;
 
 	/*
@@ -7278,16 +6760,15 @@ bool MapGeneratorClass::Grow_Water_Region(int region_id, float spread_scale, Rec
 
 	int spread_count = 0;
 	if (seed_count > 0) {
-		CellNode * newnode = nodes;
 		do {
 			Cell seed = (*seed_cells)[spread_count];
 			if (seed.X >= bounds.X && seed.X < bounds.X + bounds.Width &&
 				seed.Y >= bounds.Y && seed.Y < bounds.Y + bounds.Height) {
 
-				newnode->Element = seed;
-				newnode->Score = Get_Angle_Score(origin, seed, angle);
-				marker_index++;
-				queue->Insert(*newnode++);
+				CellNode newnode;
+				newnode.Element = seed;
+				newnode.Score = Get_Angle_Score(origin, seed, angle);
+				queue.Insert(newnode);
 			}
 		} while (++spread_count < seed_count);
 	}
@@ -7297,7 +6778,7 @@ bool MapGeneratorClass::Grow_Water_Region(int region_id, float spread_scale, Rec
 	/*
 	 * Compute how far to spread.
 	 */
-	double scale = log((double)seed_count);
+	double scale = DetMath::log((double)seed_count);
 	if (1.0 > scale) {
 		scale = 1.0;
 	}
@@ -7305,12 +6786,12 @@ bool MapGeneratorClass::Grow_Water_Region(int region_id, float spread_scale, Rec
 	spread_count = (int)(1.0f / ((float)(1.0 / scale) * spread_scale) * 0.5f);
 	spread_count += Pick_Random_UInt(0, spread_count / 2);
 
-	CellNode * node = queue->Extract_Min();
+	std::optional<CellNode> node = queue.Extract_Min();
 
 	int spread_step = 0;
 	if (spread_count > 0) {
 		while (true) {
-			if (!result_flag || node == NULL) {
+			if (!result_flag || !node) {
 				break;
 			}
 
@@ -7322,7 +6803,6 @@ bool MapGeneratorClass::Grow_Water_Region(int region_id, float spread_scale, Rec
 				}
 			}
 
-			CellNode * newnode = &nodes[marker_index];
 			for (FacingType dir = FACING_FIRST; dir < FACING_COUNT; dir = FacingType(dir + FACING_90)) {
 				Cell newcell = Adjacent_Cell(node->Element, dir);
 				if (My_In_Radar(newcell)) {
@@ -7334,11 +6814,11 @@ bool MapGeneratorClass::Grow_Water_Region(int region_id, float spread_scale, Rec
 							newcell.Y >= bounds.Y && newcell.Y < bounds.Y + bounds.Height &&
 							Map[newcell].Is_Tile_Clear()) {
 
-							newnode->Element = newcell;
-							newnode->Score = Get_Angle_Score(origin, newcell, angle);
+							CellNode newnode;
+							newnode.Element = newcell;
+							newnode.Score = Get_Angle_Score(origin, newcell, angle);
 							Set_Cell_Data_Spread(newcell, region_id);
-							marker_index++;
-							queue->Insert(*newnode++);
+							queue.Insert(newnode);
 							continue;
 						}
 						other_region = MapRegionClass::Get_Cell_Data(newcell).RegionID;
@@ -7357,7 +6837,7 @@ bool MapGeneratorClass::Grow_Water_Region(int region_id, float spread_scale, Rec
 
 			spread_step++;
 			angle += Sample_Normal(0, M_PI_4);
-			node = queue->Extract_Min();
+			node = queue.Extract_Min();
 			if (spread_step >= spread_count) {
 				break;
 			}
@@ -7368,8 +6848,8 @@ bool MapGeneratorClass::Grow_Water_Region(int region_id, float spread_scale, Rec
 	 * Optionally drain the remaining frontier and assign it to the region.
 	 */
 	if (claim_frontier) {
-		CellNode * remaining = queue->Extract_Min();
-		while (remaining != NULL) {
+		std::optional<CellNode> remaining = queue.Extract_Min();
+		while (remaining) {
 			if (!result_flag) {
 				break;
 			}
@@ -7389,12 +6869,10 @@ bool MapGeneratorClass::Grow_Water_Region(int region_id, float spread_scale, Rec
 				}
 			}
 
-			remaining = queue->Extract_Min();
+			remaining = queue.Extract_Min();
 		}
 	}
 
-	delete[] nodes;
-	delete queue;
 
 	return(result_flag);
 }
@@ -7418,7 +6896,7 @@ double MapGeneratorClass::Get_Angle_Score(const Cell & cell1, const Cell & cell2
 	int dx = cell2.X - cell1.X;
 	int dy = cell2.Y - cell1.Y;
 
-	double angle = (dx != 0) ? std::atan(-((double)dy / (double)dx)) : M_PI_2;
+	double angle = (dx != 0) ? DetMath::atan(-((double)dy / (double)dx)) : M_PI_2;
 	if (dx < 0) {
 		angle += M_PI;
 	}
@@ -7585,22 +7063,21 @@ bool MapGeneratorClass::Init_Start_Points(void)
 		while (true) {
 			Cell seed = Scen->Get_Waypoint_Cell((WAYPOINT)player_index);
 
-			CellNode * nodes = new CellNode[800];
-			PriorityQueueClass<CellNode> * queue = new PriorityQueueClass<CellNode>(800);
+			PriorityQueueClass<CellNode> queue(800);
 
 			Clear_Cell_Data_Spreads();
-			queue->Clear();
+			queue.Clear();
 
 			int patch_id = player_index + 1;
-			int node_count = 1;
 			int spread_count = 0;
-			nodes[0].Element = seed;
-			nodes[0].Score = 0.0f;
+			CellNode seed_node;
+			seed_node.Element = seed;
+			seed_node.Score = 0.0f;
 			MapRegionClass::Get_Cell_Data(seed).SpreadID = patch_id;
-			queue->Insert(nodes[0]);
+			queue.Insert(seed_node);
 
-			CellNode * node = queue->Extract_Min();
-			if (node == NULL) {
+			std::optional<CellNode> node = queue.Extract_Min();
+			if (!node) {
 				break;
 			}
 
@@ -7611,25 +7088,24 @@ bool MapGeneratorClass::Init_Start_Points(void)
 
 				MapRegionClass::Get_Cell_Data(node->Element).Inviolate = true;
 
-				CellNode * newnode = &nodes[node_count];
 				for (FacingType dir = FACING_FIRST; dir < FACING_COUNT; dir++) {
 					Cell ncell = Adjacent_Cell(node->Element, dir);
 					if (My_In_Radar(ncell) && MapRegionClass::Get_Cell_Data(ncell).SpreadID == 0) {
 						if (Map[ncell].Is_Tile_Clear()) {
-							newnode->Element = ncell;
+							CellNode newnode;
+							newnode.Element = ncell;
 							int dx = ncell.X - seed.X;
 							int dy = ncell.Y - seed.Y;
-							newnode->Score = std::sqrt((double)(dx * dx + dy * dy));
+							newnode.Score = std::sqrt((double)(dx * dx + dy * dy));
 							MapRegionClass::Get_Cell_Data(ncell).SpreadID = patch_id;
-							node_count++;
-							queue->Insert(*newnode++);
+							queue.Insert(newnode);
 						}
 					}
 				}
 
 				spread_count++;
-				node = queue->Extract_Min();
-				if (node == NULL) {
+				node = queue.Extract_Min();
+				if (!node) {
 					break;
 				}
 			}
@@ -7638,8 +7114,6 @@ bool MapGeneratorClass::Init_Start_Points(void)
 				break;
 			}
 
-			delete[] nodes;
-			delete queue;
 
 			player_index = patch_id;
 			if (patch_id >= SeedData.NumPlayers) {
@@ -7772,9 +7246,21 @@ void MapGeneratorClass::Create_Tiberium_Patch(Cell const &cell, int count, int p
 		"TIBTRE03"
 	};
 
+	/*
+	 * A slot in the node pool below, ordered by the score that slot carries. The queue holds
+	 * these rather than the nodes themselves so that the spread keeps reading its cell out
+	 * of the pool, which is what the restart further down depends on.
+	 */
+	struct PoolSlot {
+		int Index;
+		float Score;
+
+		bool operator<(PoolSlot const & other) const { return((double)Score < (double)other.Score); }
+	};
+
 	int placed_count = 0;
-	CellNode *nodes = new CellNode[10 * count];
-	PriorityQueueClass<CellNode> *queue = new PriorityQueueClass<CellNode>(10 * count);
+	std::vector<CellNode> nodes(10 * count);
+	PriorityQueueClass<PoolSlot> queue(10 * count);
 
 	bool queue_was_reset_for_spread = false;
 	Cell spread_origin = cell;
@@ -7790,8 +7276,8 @@ void MapGeneratorClass::Create_Tiberium_Patch(Cell const &cell, int count, int p
 	int wildlife_trigger = Pick_Random_UInt(0, count);
 	HouseClass *neutral = House_From_HousesType(HouseTypeClass::From_Name("Neutral"));
 
-	queue->Clear();
-	CellNode *node = NULL;
+	queue.Clear();
+	int node_index = -1;
 	int marker_index = 0;
 	int visited = 1;
 
@@ -7800,8 +7286,8 @@ void MapGeneratorClass::Create_Tiberium_Patch(Cell const &cell, int count, int p
 			break;
 		}
 
-		if (node == NULL) {
-			queue->Clear();
+		if (node_index < 0) {
+			queue.Clear();
 
 			Map.Reset_Iterator();
 			CellClass *iter = Map.Iterate();
@@ -7815,27 +7301,28 @@ void MapGeneratorClass::Create_Tiberium_Patch(Cell const &cell, int count, int p
 			nodes[0].Element = cell;
 			nodes[0].Score = 0;
 			Set_Cell_Data_Spread(cell, patch_id);
-			queue->Insert(nodes[0]);
-			node = queue->Extract_Min();
+			queue.Insert(PoolSlot{0, nodes[0].Score});
+
+			std::optional<PoolSlot> taken = queue.Extract_Min();
+			node_index = taken ? taken->Index : -1;
 			queue_was_reset_for_spread = false;
 			restart_count++;
 			spread_origin = cell;
 		}
 
 		/*
-		 * Every use below reads node->Element THROUGH the node pointer, and the loop
-		 * re-reads it on every pass. This is load-bearing: the neighbor writes go
-		 * to nodes[marker_index], and marker_index is reset to 0 in the block below
-		 * while node still points at nodes[0], so the first neighbor stored OVERWRITES
-		 * node->Element and the remaining directions are taken from the new cell.
-		 * Caching the cell in a local would silently scan the true 8-neighborhood and
-		 * generate different tiberium fields.
+		 * Every use below reads the cell back out of its pool slot, and the loop re-reads
+		 * it on every pass. This is load-bearing: the neighbor writes go to
+		 * nodes[marker_index], and marker_index is reset to 0 in the block below while the
+		 * slot in hand is still nodes[0], so the first neighbor stored OVERWRITES that cell
+		 * and the remaining directions are taken from the new one. Holding the cell in a
+		 * local would silently scan the true 8-neighborhood and generate different fields.
 		 */
-		CellClass *cellptr = &Map[node->Element];
-		if (MapRegionClass::CellData::Is_Not_Inviolate(node->Element)) {
+		CellClass *cellptr = &Map[nodes[node_index].Element];
+		if (MapRegionClass::CellData::Is_Not_Inviolate(nodes[node_index].Element)) {
 			if (!queue_was_reset_for_spread) {
-				spread_origin = node->Element;
-				queue->Clear();
+				spread_origin = nodes[node_index].Element;
+				queue.Clear();
 				marker_index = 0;
 				queue_was_reset_for_spread = true;
 			}
@@ -7857,7 +7344,7 @@ void MapGeneratorClass::Create_Tiberium_Patch(Cell const &cell, int count, int p
 			}
 
 			if (first_placed_cell == CELL_NONE) {
-				first_placed_cell = node->Element;
+				first_placed_cell = nodes[node_index].Element;
 			}
 
 			if (placed_count == wildlife_trigger && wildlife_count > 0 && spawn_wildlife) {
@@ -7870,7 +7357,7 @@ void MapGeneratorClass::Create_Tiberium_Patch(Cell const &cell, int count, int p
 				}
 
 				if (foot != NULL) {
-					if (!foot->Unlimbo(node->Element.As_Coord(), DIR_N)) {
+					if (!foot->Unlimbo(nodes[node_index].Element.As_Coord(), DIR_N)) {
 						delete foot;
 					}
 				}
@@ -7884,7 +7371,7 @@ void MapGeneratorClass::Create_Tiberium_Patch(Cell const &cell, int count, int p
 
 		CellNode *newnode = &nodes[marker_index];
 		for (int dir = FACING_FIRST; dir < FACING_COUNT; dir++) {
-			Cell newcell = Adjacent_Cell(node->Element, (FacingType)dir);
+			Cell newcell = Adjacent_Cell(nodes[node_index].Element, (FacingType)dir);
 			if (Map.In_Local_Radar(newcell, true)) {
 				CellClass *newcellptr = &Map[newcell];
 				if (newcellptr->Is_Tile_Clear()) {
@@ -7894,13 +7381,15 @@ void MapGeneratorClass::Create_Tiberium_Patch(Cell const &cell, int count, int p
 						newnode->Score = Get_Tiberium_Score(spread_origin, newcell);
 						Set_Cell_Data_Spread(newcell, patch_id);
 						marker_index++;
-						queue->Insert(*newnode++);
+						queue.Insert(PoolSlot{(int)(newnode - nodes.data()), newnode->Score});
+						newnode++;
 					}
 				}
 			}
 		}
 
-		node = queue->Extract_Min();
+		std::optional<PoolSlot> taken = queue.Extract_Min();
+		node_index = taken ? taken->Index : -1;
 	}
 
 	if (place_tree) {
@@ -7910,8 +7399,6 @@ void MapGeneratorClass::Create_Tiberium_Patch(Cell const &cell, int count, int p
 		}
 	}
 
-	delete[] nodes;
-	delete queue;
 }
 
 
@@ -8401,21 +7888,20 @@ void MapGeneratorClass::Generate_Arctic_Vegetation(void)
 /// <param name="density">The chance, from 0 to 1, that a cell reached is given a tree.</param>
 void MapGeneratorClass::Place_Forest(CellClass const * cellptr, int count, double density)
 {
-	CellNode * nodes = new CellNode[10 * count];
-	PriorityQueueClass<CellNode> * queue = new PriorityQueueClass<CellNode>(10 * count);
+	PriorityQueueClass<CellNode> queue(10 * count);
 	int i = 0;
-	queue->Clear();
+	queue.Clear();
 
-	int node_count = 1;
 	Cell cell = cellptr->Fetch_CellID();
-	nodes->Element = cell;
-	nodes->Score = 0;
+	CellNode seed_node;
+	seed_node.Element = cell;
+	seed_node.Score = 0;
 
 	MapRegionClass::Get_Cell_Data(cellptr->Fetch_CellID()).Forested = true;
 
-	queue->Insert(*nodes);
+	queue.Insert(seed_node);
 
-	CellNode * node = queue->Extract_Min();
+	std::optional<CellNode> node = queue.Extract_Min();
 
 	int min_tree = 1;
 	int max_tree = 25;
@@ -8427,7 +7913,7 @@ void MapGeneratorClass::Place_Forest(CellClass const * cellptr, int count, doubl
 		min_tree = 21;
 	}
 
-	while (i < count && node != NULL) {
+	while (i < count && node) {
 		CellClass * cptr = &Map[node->Element];
 		if (cptr->Is_Tile_Clear() && cptr->Cell_Occupier() == NULL && cptr->Overlay == OVERLAY_NONE && cptr->Land_Type() != LAND_ROCK) {
 			if (Random_Fraction() < density) {
@@ -8438,27 +7924,24 @@ void MapGeneratorClass::Place_Forest(CellClass const * cellptr, int count, doubl
 			}
 		}
 
-		CellNode * newnode = &nodes[node_count];
 		for (FacingType dir = FACING_FIRST; dir < FACING_COUNT; dir++) {
 			Cell newcell = Adjacent_Cell(node->Element, dir);
 			if (My_In_Radar(newcell)) {
 				MapRegionClass::CellData & data = MapRegionClass::Get_Cell_Data(newcell);
 				if (!data.Forested && !data.Inviolate) {
-					newnode->Element = newcell;
-					newnode->Score = Get_Forest_Score(cellptr->Fetch_CellID(), newcell);
+					CellNode newnode;
+					newnode.Element = newcell;
+					newnode.Score = Get_Forest_Score(cellptr->Fetch_CellID(), newcell);
 					data.Forested = true;
-					node_count++;
-					queue->Insert(*newnode++);
+					queue.Insert(newnode);
 				}
 			}
 		}
 
 		i++;
-		node = queue->Extract_Min();
+		node = queue.Extract_Min();
 	}
 
-	delete[] nodes;
-	delete queue;
 }
 
 
@@ -8495,48 +7978,44 @@ double MapGeneratorClass::Get_Forest_Score(const Cell & cell1, const Cell & cell
 /// <param name="on_pavement">May the patch spread over pavement as well as open ground?</param>
 void MapGeneratorClass::Place_Tile_Patch(CellClass * cellptr, IsometricTileType ittype, int count, int origin_id, bool on_pavement)
 {
-	CellNode * nodes = new CellNode[10 * count];
-	PriorityQueueClass<CellNode> * queue = new PriorityQueueClass<CellNode>(10 * count);
+	PriorityQueueClass<CellNode> queue(10 * count);
 	int i = 0;
-	queue->Clear();
+	queue.Clear();
 
-	int node_count = 1;
 	Cell cell = cellptr->Fetch_CellID();
-	nodes->Element = cell;
-	nodes->Score = 0;
+	CellNode seed_node;
+	seed_node.Element = cell;
+	seed_node.Score = 0;
 
 	MapRegionClass::Get_Cell_Data(cellptr->Fetch_CellID()).SpreadID = origin_id;
 
-	queue->Insert(*nodes);
+	queue.Insert(seed_node);
 
-	CellNode * node = queue->Extract_Min();
-	while (i < count && node != NULL) {
+	std::optional<CellNode> node = queue.Extract_Min();
+	while (i < count && node) {
 		CellClass * cptr = &Map[node->Element];
 		cptr->ITType = ittype;
 
-		CellNode * newnode = &nodes[node_count];
 		for (FacingType dir = FACING_FIRST; dir < FACING_COUNT; dir++) {
 			Cell newcell = Adjacent_Cell(node->Element, dir);
 			if (My_In_Radar(newcell)) {
 				CellClass * newcellptr = &Map[newcell];
 				if (newcellptr->Is_Tile_Clear() || on_pavement && (newcellptr->Is_Tile_Pavement() || newcellptr->Is_Tile_Misc_Pavement())) {
 					if (MapRegionClass::Get_Cell_Data(newcell).SpreadID != origin_id && newcellptr->Ramp == RAMP_NONE && newcellptr->Overlay == OVERLAY_NONE && newcellptr->Cell_Occupier() == NULL) {
-						newnode->Element = newcell;
-						newnode->Score = Get_Tile_Patch_Score(cellptr->Fetch_CellID(), newcell);
+						CellNode newnode;
+						newnode.Element = newcell;
+						newnode.Score = Get_Tile_Patch_Score(cellptr->Fetch_CellID(), newcell);
 						MapRegionClass::Get_Cell_Data(newcell).SpreadID = origin_id;
-						node_count++;
-						queue->Insert(*newnode++);
+						queue.Insert(newnode);
 					}
 				}
 			}
 		}
 
 		i++;
-		node = queue->Extract_Min();
+		node = queue.Extract_Min();
 	}
 
-	delete[] nodes;
-	delete queue;
 }
 
 
@@ -8592,24 +8071,23 @@ void MapGeneratorClass::Generate_Mold(void)
 	int spread_count = Pick_Random_UInt(30, 150);
 	int heap_size = std::max(100, 6 * spread_count);
 
-	CellNode * nodes = new CellNode[heap_size];
-	PriorityQueueClass<CellNode> * queue = new PriorityQueueClass<CellNode>(heap_size);
-	queue->Clear();
+	PriorityQueueClass<CellNode> queue(heap_size);
+	queue.Clear();
 
 	int marker_index = 1;
-	nodes[0].Element = mold_origin;
-	nodes[0].Score = 0;
-	queue->Insert(nodes[0]);
+	CellNode seed_node;
+	seed_node.Element = mold_origin;
+	seed_node.Score = 0;
+	queue.Insert(seed_node);
 
-	CellNode * node = queue->Extract_Min();
+	std::optional<CellNode> node = queue.Extract_Min();
 	int spread_step = 0;
-	while (spread_step < spread_count && node != NULL) {
+	while (spread_step < spread_count && node) {
 		CellClass * cptr = &Map[node->Element];
 		cptr->ITType = IsometricTileTypeClass::BlueMoldTile;
 		cptr->SubTile = 0;
 		cells.Add(cptr->CellID);
 
-		CellNode * newnode = &nodes[marker_index];
 		for (FacingType dir = FACING_FIRST; dir < FACING_COUNT; dir = FacingType(dir + FACING_90)) {
 			Cell newcell = Adjacent_Cell(node->Element, dir);
 			if (My_In_Radar(newcell)) {
@@ -8626,17 +8104,18 @@ void MapGeneratorClass::Generate_Mold(void)
 				}
 
 				if (can_spread && !data.Inviolate && marker_index < heap_size) {
-					newnode->Element = newcell;
-					newnode->Score = Get_Spread_Score(mold_origin, newcell, spread_step);
+					CellNode newnode;
+					newnode.Element = newcell;
+					newnode.Score = Get_Spread_Score(mold_origin, newcell, spread_step);
 					data.SpreadID = WorkingRegionID;
 					marker_index++;
-					queue->Insert(*newnode++);
+					queue.Insert(newnode);
 				}
 			}
 		}
 
 		spread_step++;
-		node = queue->Extract_Min();
+		node = queue.Extract_Min();
 	}
 
 	int i;
@@ -8677,8 +8156,6 @@ void MapGeneratorClass::Generate_Mold(void)
 
 	DebugString("Mold heap size: %d -- Marker Index: %d\n", heap_size, marker_index);
 
-	delete queue;
-	delete[] nodes;
 }
 
 
@@ -8747,27 +8224,28 @@ void MapGeneratorClass::Generate_Crystals(const Cell & cell)
 		heap_size = 100;
 	}
 
-	CellNode *nodes = new CellNode[heap_size];
-	PriorityQueueClass<CellNode> *queue = new PriorityQueueClass<CellNode>(heap_size);
-	queue->Clear();
+	PriorityQueueClass<CellNode> queue(heap_size);
+	queue.Clear();
 
 	int marker_index = 0;
 	if (on_cliff) {
-		nodes[0].Element = cliff_seed;
-		nodes[0].Score = 0;
+		CellNode seed_node;
+		seed_node.Element = cliff_seed;
+		seed_node.Score = 0;
 		marker_index = 1;
-		queue->Insert(nodes[0]);
+		queue.Insert(seed_node);
 	}
 
-	CellNode *seed = &nodes[marker_index++];
-	seed->Element = crystal_origin;
-	seed->Score = 0;
-	queue->Insert(*seed);
+	CellNode seed;
+	seed.Element = crystal_origin;
+	seed.Score = 0;
+	marker_index++;
+	queue.Insert(seed);
 
-	CellNode *node = queue->Extract_Min();
+	std::optional<CellNode> node = queue.Extract_Min();
 	int spread_step = 0;
 	while (spread_step < spread_count) {
-		if (node == NULL) {
+		if (!node) {
 			break;
 		}
 		CellClass *cptr = &Map[node->Element];
@@ -8775,23 +8253,23 @@ void MapGeneratorClass::Generate_Crystals(const Cell & cell)
 		cptr->SubTile = 0;
 		cells.Add(cptr->CellID);
 
-		CellNode *newnode = &nodes[marker_index];
 		for (FacingType dir = FACING_FIRST; dir < FACING_COUNT; dir = FacingType(dir + FACING_90)) {
 			Cell newcell = Adjacent_Cell(node->Element, dir);
 			if (My_In_Radar(newcell)) {
 				MapRegionClass::CellData & data = MapRegionClass::Get_Cell_Data(newcell);
 				if (Map[newcell].Is_Tile_Clear() && Map[newcell].Overlay == OVERLAY_NONE && marker_index < heap_size) {
-					newnode->Element = newcell;
-					newnode->Score = Get_Spread_Score(crystal_origin, newcell, spread_step);
+					CellNode newnode;
+					newnode.Element = newcell;
+					newnode.Score = Get_Spread_Score(crystal_origin, newcell, spread_step);
 					data.SpreadID = WorkingRegionID;
 					marker_index++;
-					queue->Insert(*newnode++);
+					queue.Insert(newnode);
 				}
 			}
 		}
 
 		spread_step++;
-		node = queue->Extract_Min();
+		node = queue.Extract_Min();
 	}
 
 	int i;
@@ -8827,8 +8305,6 @@ void MapGeneratorClass::Generate_Crystals(const Cell & cell)
 
 	DebugString("Mold heap size: %d -- Marker Index: %d\n", heap_size, marker_index);
 
-	delete queue;
-	delete[] nodes;
 }
 
 double ConditionRedChances[BIOME_COUNT] = {0.5, 0.2, 0.2, 0.6, 0.8};
@@ -8903,9 +8379,8 @@ void MapGeneratorClass::Generate_Urban_Areas(void)
 /// <returns>The collected urban area cells, or NULL if the area is too small or sparse.</returns>
 DynamicVectorClass<Cell> * MapGeneratorClass::Create_Urban_Area(Cell const & cell, int size)
 {
-	CellNode * nodes = new CellNode[10 * size];
-	PriorityQueueClass<CellNode> * queue = new PriorityQueueClass<CellNode>(10 * size);
-	queue->Clear();
+	PriorityQueueClass<CellNode> queue(10 * size);
+	queue.Clear();
 
 	int processed = 0;
 
@@ -8917,22 +8392,21 @@ DynamicVectorClass<Cell> * MapGeneratorClass::Create_Urban_Area(Cell const & cel
 		cptr = Map.Iterate();
 	}
 
-	nodes[0].Element = (Cell &)cell;
-	nodes[0].Score = 0;
+	CellNode seed_node;
+	seed_node.Element = (Cell &)cell;
+	seed_node.Score = 0;
 	Set_Cell_Data_Spread(cell, 1);
-	int node_count = 1;
-	queue->Insert(nodes[0]);
+	queue.Insert(seed_node);
 
-	CellNode * node = queue->Extract_Min();
+	std::optional<CellNode> node = queue.Extract_Min();
 
 	DynamicVectorClass<Cell> * cells = new DynamicVectorClass<Cell>;
 	cells->Set_Growth_Step(size + 2);
 
-	while (size > processed && node != NULL) {
+	while (size > processed && node) {
 		Map[node->Element].ITType = IsometricTileTypeClass::PaveTile;
 		cells->Add(node->Element);
 
-		CellNode * newnode = &nodes[node_count];
 		for (FacingType dir = FACING_FIRST; dir < FACING_COUNT; dir++) {
 			Cell newcell = Adjacent_Cell(node->Element, dir);
 			if (My_In_Radar(newcell)) {
@@ -8940,22 +8414,20 @@ DynamicVectorClass<Cell> * MapGeneratorClass::Create_Urban_Area(Cell const & cel
 				if (newcellptr->Is_Tile_Clear() && newcellptr->Overlay == OVERLAY_NONE) {
 					MapRegionClass::CellData & data = MapRegionClass::Get_Cell_Data(newcell);
 					if (data.SpreadID != 1 && !data.Inviolate) {
-						newnode->Element = newcell;
-						newnode->Score = Get_Urban_Score(cell, newcell);
+						CellNode newnode;
+						newnode.Element = newcell;
+						newnode.Score = Get_Urban_Score(cell, newcell);
 						Set_Cell_Data_Spread(newcell, 1);
-						node_count++;
-						queue->Insert(*newnode++);
+						queue.Insert(newnode);
 					}
 				}
 			}
 		}
 
 		processed++;
-		node = queue->Extract_Min();
+		node = queue.Extract_Min();
 	}
 
-	delete[] nodes;
-	delete queue;
 
 	Rect bounds = Get_Cell_Bounding_Rect(*cells);
 

@@ -8,6 +8,12 @@ when_omitted:
   value: "no"
 ---
 
-Placing a terrain object tests every cell of its footprint, and the setting picks which movement kind that test is taken for. A water-based object needs a land type the floating movement kind can cross; every other object needs one a tracked vehicle can cross. A cell whose land type carries a cost of zero for the kind being tested refuses the object, and so does a cell outside the local radar bounds or holding any overlay.
+The flag decides which ground a terrain object may stand on. A `WaterBound=yes` object is tested against the `Float` column of the [land types](/systems/movement-and-terrain/#the-terrain-table), and any other object against the `Track` column. A cell of the object's [`Foundation`](/keys/foundation/#scope-terraintype) block fails the test when any of these is true:
 
-Neither branch consults [`Buildable=`](/keys/buildable/): a terrain object is placed against movement costs, not against the flag that admits foundations. The object is simply not placed when any cell of its footprint refuses it.
+- It lies outside the playable area.
+- It holds a wall, or an overlay without [`BuildableOver=yes`](/keys/buildableover/).
+- Its land type's value in the tested column is `0`.
+
+The test does not read [`Buildable=`](/keys/buildable/), which decides where structures may be placed.
+
+Terrain a scenario places is not tested, so it stands where the map puts it whatever the ground. The test runs when a low bridge is destroyed, for each terrain object in a cell under the bridge. For an object larger than one cell, the block is laid out with that bridge cell as its top-left cell, so the cells tested can differ from the cells the object stands on. An object that fails takes damage equal to its remaining strength through [`C4Warhead`](/keys/c4warhead/). That destroys it unless the warhead lacks [`Wood=yes`](/keys/wood/) or the terrain type sets [`Immune=yes`](/keys/immune/#scope-aircrafttype).

@@ -8,7 +8,7 @@ when_omitted:
   value: "0"
 ---
 
-The value is the game frames a firer waits before the shot after this one, at 15 frames to the second. It is a delay rather than a rate, so a larger figure fires more slowly.
+The value is the number of game frames the weapon waits after a shot before it can fire again. There are 15 game frames to the second. It is a delay, so a larger value fires more slowly.
 
 ```ini title="rules.ini"
 [120mm]
@@ -16,17 +16,20 @@ Damage=70
 ROF=80
 ```
 
-Four things reshape it on the way to the firer.
+Unless one of the cases further down applies, the value is adjusted in this order:
 
-- A structure holding more than one round of [`Ammo`](/keys/ammo/) waits a single frame instead, so the figure decides only the pause after its last round.
-- A weapon that fires as a beam — [`IsSonic=yes`](/keys/issonic/), or one whose spark, fire or railgun particle system is currently attached to the firer — uses the figure exactly as written, with none of the adjustments below.
-- A shot fired while the burst counter is still short of [`Burst`](/keys/burst/) takes its delay from the matching [`BurstDelay0`](/keys/burstdelay0/) to [`BurstDelay3`](/keys/burstdelay3/) entry instead, or from a random three to five frames where that entry is left unset. The first shot of a burst consults no entry at all, so it always takes the random three to five.
-- Every other shot is the figure multiplied by the firing house's country [`ROF`](/keys/rof/#scope-housetype) multiplier, plus a random zero to two frames, and then divided by one plus [`VeteranROF`](/keys/veteranrof/) if the firer has earned the rate-of-fire ability.
+1. It is multiplied by the firing house's rate-of-fire multiplier. That multiplier is the [difficulty `ROF`](/keys/rof/#scope-difficulty-settings) of the house's difficulty slot. In skirmish and multiplayer games it is also multiplied by the house's [country `ROF`](/keys/rof/#scope-housetype).
+2. A random 0 to 2 frames is added.
+3. If the firer has earned the rate-of-fire ability, the result is divided by one plus [`VeteranROF`](/keys/veteranrof/).
 
-An aircraft's mission handlers wait the primary weapon's figure between passes, unadjusted, so this also sets how often an attacking aircraft reconsiders what it is doing.
+Three cases use a different delay. The first case that applies decides it:
 
-Outside a campaign game the weapon named `155mm` has its figure replaced with `150` and its damage with `115` after its section is read, whatever the rules say.
+1. A structure that had more than one round of [`Ammo`](/keys/ammo/) when it fired waits a single frame. `ROF` therefore sets only the pause after its last round.
+2. A beam or particle weapon waits exactly `ROF`, with none of the adjustments above. This covers every [`IsSonic=yes`](/keys/issonic/) weapon. It also covers every [`UseFireParticles=yes`](/keys/usefireparticles/), [`UseSparkParticles=yes`](/keys/usesparkparticles/) or [`IsRailgun=yes`](/keys/israilgun/) weapon. Such a weapon also cannot fire again until its effect has ended, as [Firing geometry](/systems/firing-geometry/#effects-that-hold-the-weapon-shut) describes.
+3. A shot that does not end a [`Burst`](/keys/burst/) waits the gap its [`BurstDelay0`](/keys/burstdelay0/) to [`BurstDelay3`](/keys/burstdelay3/) entry gives. The shot that ends the burst uses the adjusted `ROF`.
 
-:::danger[A weapon with no reload delay stops the game]
-Three routines that rate an object's worth as an anti-air, anti-armor or anti-infantry threat divide by this figure in whole numbers, and none of them checks it first. They are entered whenever a base's defense zones are scored — which happens for every house each time one of its buildings is placed, captured or sold — whenever a computer house decides where to send an object, and whenever one hunts for a target in the field. A weapon carrying `ROF=0`, or omitting the key, which stores the same value, therefore divides by zero and stops the game. The anti-air routine is reached only when the projectile is [`AA=yes`](/keys/aa/), the other two when it is [`AG=yes`](/keys/ag/).
+During a [strafing run](/keys/attackcontroller/), the aircraft waits its primary weapon's unadjusted `ROF` before the next firing attempt in the same [salvo](/keys/salvo/). A longer weapon reload can delay the next shot further.
+
+:::caution[Keep ROF above 0]
+At `ROF=0`, which is also the value when the key is omitted, the weapon can fire again within two frames. When this is the firer's first weapon, the computer's ratings of the firer as an anti-air, anti-armor and anti-infantry threat also divide by `ROF`, so at 0 they become meaningless values. The computer uses these ratings to station newly built units, to score its base defense zones and to weigh which base defenses to build. The anti-air rating is taken only when the projectile is [`AA=yes`](/keys/aa/), and the other two only when it is [`AG=yes`](/keys/ag/). When the first weapon's projectile is not `AA=yes`, the anti-air rating comes from the second weapon instead, and divides by that weapon's `ROF`.
 :::

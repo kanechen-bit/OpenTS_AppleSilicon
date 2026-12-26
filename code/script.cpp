@@ -7,7 +7,6 @@
  * See LICENSE.md for applicable additional terms and warranty disclaimers.
  ******************************************************************************/
 
-#define INCLUDE_COM
 #include "always.h"
 
 #include "script.h"
@@ -34,7 +33,6 @@
 /// </summary>
 /// <param name="type">Pointer to the script type that supplies the mission list.</param>
 ScriptClass::ScriptClass(ScriptTypeClass *type):
-	Unused1(0),
 	Class(type),
 	CurrentLineNumber(-1)
 {
@@ -63,6 +61,7 @@ ScriptClass::~ScriptClass(void)
 void ScriptClass::Compute_CRC(CRCEngine &crc) const
 {
 	BASECLASS::Compute_CRC(crc);
+	if (Class != NULL) crc(Class->HeapID);
 	crc(CurrentLineNumber);
 }
 
@@ -151,18 +150,9 @@ bool ScriptClass::Has_Missions_Remaining(void)
 }
 
 
-/// <summary>
-/// Fetches the class identifier used to persist this script.
-/// This routine is part of the IPersistStream contract that the save game system relies
-/// on to recreate objects when a game is loaded.
-/// </summary>
-/// <param name="retval">Pointer to the identifier to fill in.</param>
-/// <returns>Returns with S_OK, or E_POINTER if no destination was supplied.</returns>
-HRESULT STDMETHODCALLTYPE ScriptClass::GetClassID(CLSID * retval)
+ClassID ScriptClass::Class_ID(void) const
 {
-	if (retval == NULL) return(E_POINTER);
-	*retval = CLSID_ScriptClass;
-	return(S_OK);
+	return(ClassID_ScriptClass);
 }
 
 
@@ -175,7 +165,6 @@ void ScriptClass::Serialize(SaveStreamClass & stream)
 	BASECLASS::Serialize(stream);
 
 	stream.Serialize(Class);
-	stream.Serialize(Unused1);
 	stream.Serialize(CurrentLineNumber);
 }
 
@@ -368,18 +357,9 @@ ScriptTypeClass * ScriptTypeClass::Find_Or_Make(char const * name)
 }
 
 
-/// <summary>
-/// Fetches the class identifier used to persist this script type.
-/// This routine is part of the IPersistStream contract that the save game system relies
-/// on to recreate objects when a game is loaded.
-/// </summary>
-/// <param name="retval">Pointer to the identifier to fill in.</param>
-/// <returns>Returns with S_OK, or E_POINTER if no destination was supplied.</returns>
-HRESULT STDMETHODCALLTYPE ScriptTypeClass::GetClassID(CLSID * retval)
+ClassID ScriptTypeClass::Class_ID(void) const
 {
-	if (retval == NULL) return(E_POINTER);
-	*retval = CLSID_ScriptTypeClass;
-	return(S_OK);
+	return(ClassID_ScriptTypeClass);
 }
 
 
@@ -409,4 +389,9 @@ void ScriptTypeClass::Compute_CRC(CRCEngine & crc) const
 	BASECLASS::Compute_CRC(crc);
 
 	crc(MissionCount);
+
+	for (int index = 0; index < MissionCount; index++) {
+		crc((int)MissionList[index].Mission);
+		crc(MissionList[index].Data.Value);
+	}
 }

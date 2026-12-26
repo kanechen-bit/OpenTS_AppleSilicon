@@ -52,8 +52,6 @@ class BulletClass : public ObjectClass
 		typedef ObjectClass BASECLASS;
 
 	public:
-		virtual ULONG STDMETHODCALLTYPE AddRef(void) override;
-		virtual ULONG STDMETHODCALLTYPE Release(void) override;
 
 	public:
 
@@ -78,7 +76,7 @@ class BulletClass : public ObjectClass
 		BulletClass(void);
 		virtual ~BulletClass(void) override;
 
-		virtual HRESULT STDMETHODCALLTYPE GetClassID(CLSID * retval) override;
+		virtual ClassID Class_ID(void) const override;
 
 		virtual void Serialize(SaveStreamClass & stream) override;
 
@@ -137,9 +135,6 @@ class BulletClass : public ObjectClass
 		 * reaches the bounce limit, the projectile is forced to detonate.
 		 */
 		int BounceCount;
-
-		/// Unused
-		bool field_A4;
 
 		/*
 		 * Set while a homing projectile is still in its launch phase: acceleration is

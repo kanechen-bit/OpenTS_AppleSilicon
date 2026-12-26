@@ -4,8 +4,8 @@ scope: scenarios
 label: Scenario theater
 see_also: [IceGrowthEnabled]
 when_omitted:
-  kind: value
-  value: "TEMPERATE"
+  kind: context-dependent
+  note: "The first theater the rules declare, which is TEMPERATE unless a [Theaters] list puts another first."
 ---
 
 ```ini title="map file"
@@ -13,8 +13,8 @@ when_omitted:
 Theater=SNOW
 ```
 
-The theater is settled before any of the map's contents are read, because it decides which tile, art and palette archives are mounted for the whole load. The name matches one the rules declared under [`[Theaters]`](/formats/rules-registries/), ignoring case; unmodified rules declare `TEMPERATE` and `SNOW`. Beyond the artwork the theater also settles the snow-only behavior in the simulation, so [`IceGrowthEnabled`](/keys/icegrowthenabled/) does nothing in a theater without ice.
+The theater decides which tile, art and palette archives are mounted for the whole map load, so it is settled before the map's houses, objects, terrain and rules overrides are read. Unlike most scenario-wide settings, it goes under `[Map]`, not `[Basic]`.
 
-Unlike the rest of the scenario's settings, this one lives in the map's `[Map]` section.
+The value names one of the theaters the rules file lists in [`[Theaters]`](/formats/rules-registries/), ignoring case. Rules that declare no such section still have `TEMPERATE` and `SNOW`, in that order. A name that matches no theater is ignored, and the map is played in the first declared theater.
 
-A name no theater answers to is reported and the map is played in the first declared theater, as it is when the key is missing altogether.
+The theater also decides whether ice grows. [`IceGrowthEnabled`](/keys/icegrowthenabled/) does nothing in a theater whose [`IsIceGrowthEnabled`](/keys/isicegrowthenabled/) is off.

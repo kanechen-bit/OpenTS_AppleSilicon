@@ -212,7 +212,6 @@ typedef struct PROPSPEC {
 } PROPSPEC;
 
 /* ---- Interface / method macros ----------------------------------------- */
-#define interface      struct
 #define MIDL_INTERFACE(x) class
 #define STDMETHODCALLTYPE
 #define STDAPICALLTYPE

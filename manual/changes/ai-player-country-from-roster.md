@@ -9,7 +9,6 @@ targets:
 credit: [ZivDero]
 ---
 
-A computer player the menu seats is now given one of the countries the lobby offers, drawn at
-random from those carrying `Multiplay=yes`, where it drew from the first two countries in the
-rules whatever they were. With the two playable countries the shipped rules name, the draw is the
-same one it always was.
+A computer player whose country the launch file does not name now gets a random country from those whose `rules.ini` sections set `Multiplay=yes`, which are the countries the lobby offers. If no country sets it, the computer player gets the first country in `[Houses]`. It used to get one of the first two countries in `[Houses]`, whether or not the lobby offered them.
+
+The shipped rules set `Multiplay=yes` on exactly those first two countries, so games on the shipped rules draw the same countries as before.

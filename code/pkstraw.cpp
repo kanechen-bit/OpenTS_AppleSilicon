@@ -37,8 +37,6 @@
 
 #include "always.h"
 
-#include <cstdio>
-
 #include "pkstraw.h"
 
 #include "blwstraw.h"
@@ -80,26 +78,7 @@ PKStraw::PKStraw(CryptControl control, RandomStraw & rnd) :
 }
 
 
-/***********************************************************************************************
- * PKStraw::~PKStraw -- Breaks the embedded straw chain apart before it is destroyed.           *
- *                                                                                             *
- *    The blowfish segment this object carries is chained between it and whatever it reads      *
- *    from, and both of those links are still in place when destruction begins: the member's    *
- *    destructor then calls back into this object through ChainFrom while it is halfway         *
- *    destroyed -- a virtual call into a PKStraw whose derived part is already gone, which      *
- *    also re-chains the segment that is itself being torn down. Unlink every end here, while   *
- *    the whole chain is still intact, so the member and base destructors have nothing left     *
- *    to touch.                                                                                *
- *                                                                                             *
- * INPUT:   none                                                                               *
- *                                                                                             *
- * OUTPUT:  none                                                                               *
- *                                                                                             *
- * WARNINGS:   none                                                                            *
- *                                                                                             *
- * HISTORY:                                                                                    *
- *   09/23/2026 OpenTS : Created -- found with AddressSanitizer.                               *
- *=============================================================================================*/
+// Unlinks the chain first, so the member destructors make no call into a half-destroyed PKStraw.
 PKStraw::~PKStraw(void)
 {
 	if (ChainFrom != NULL) {
@@ -202,8 +181,6 @@ void PKStraw::Key(PKey const * key)
  *=============================================================================================*/
 int PKStraw::Get(void * source, int length)
 {
-	OPENTS_IF_IO_TRACE fprintf(stderr, "[PORTKEY] PKStraw::Get len=%d cipher=%d getkey=%d\n",
-		length, (int)(CipherKey != NULL), (int)IsGettingKey);
 	/*
 	**	If the parameters seem invalid, then pass the request on so that someone
 	**	else can deal with it.
@@ -228,11 +205,6 @@ int PKStraw::Get(void * source, int length)
 			*/
 			char cbuffer[MAX_KEY_BLOCK_SIZE];
 			int got = BASECLASS::Get(cbuffer, Encrypted_Key_Length());
-			OPENTS_IF_IO_TRACE fprintf(stderr, "[PORTKEY] rsa need=%d got=%d plainblk=%d cryptblk=%d first=%02X%02X%02X%02X\n",
-				Encrypted_Key_Length(), got, (int)CipherKey->Plain_Block_Size(),
-				(int)CipherKey->Crypt_Block_Size(),
-				(unsigned char)cbuffer[0], (unsigned char)cbuffer[1],
-				(unsigned char)cbuffer[2], (unsigned char)cbuffer[3]);
 
 			/*
 			**	If the entire key block could not be retrieved, then this indicates
@@ -245,10 +217,6 @@ int PKStraw::Get(void * source, int length)
 			**	with that key.
 			*/
 			CipherKey->Decrypt(cbuffer, got, Buffer);
-			OPENTS_IF_IO_TRACE fprintf(stderr, "[PORTKEY] bfkey=%02X%02X%02X%02X%02X%02X%02X%02X\n",
-				(unsigned char)Buffer[0], (unsigned char)Buffer[1], (unsigned char)Buffer[2],
-				(unsigned char)Buffer[3], (unsigned char)Buffer[4], (unsigned char)Buffer[5],
-				(unsigned char)Buffer[6], (unsigned char)Buffer[7]);
 			BF.Key(Buffer, BLOWFISH_KEY_SIZE);
 
 		} else {

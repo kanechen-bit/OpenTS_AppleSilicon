@@ -48,20 +48,8 @@
 #include	<io.h>
 #include	<string.h>
 
-#if defined(__clang__)
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Wshorten-64-to-32"
-// OpenTS 64-bit port note: every -Wshorten-64-to-32 site in this translation
-// unit was individually reviewed. All values are bounded by the VQA format -
-// frame counts fit in int, image strides are bufwidth*4, and file offsets/sizes
-// are < 2 GB - and the single pointer-difference offset is self-correcting under
-// the codebase's consistent (int)(long)pointer truncation. No value can exceed
-// INT_MAX / 2^32, so the implicit conversions are lossless. See
-// OpenTS-Phase0-64bit-Audit.md, "VQALib codec triage".
-#endif
 
-
-long __cdecl Disk_VQA_Stream_Handler(VQAHandle *vqa, long action, void *buffer, long nbytes)
+intptr_t __cdecl Disk_VQA_Stream_Handler(VQAHandle *vqa, long action, void *buffer, long nbytes)
 {
 	long fh;
 	long error = 0;
@@ -110,17 +98,17 @@ long __cdecl Disk_VQA_Stream_Handler(VQAHandle *vqa, long action, void *buffer, 
 		 * VQAERR_SEEK.
 		 */
 		case VQACMD_SEEK:
-			error = (lseek(fh, nbytes, (long)buffer) == -1);
+			error = (lseek(fh, nbytes, (int)(intptr_t)buffer) == -1);
 			break;
 
 		case VQACMD_SEEKPEEK:
 			if (nbytes > 0) {
-				error = lseek(fh, nbytes - 1, (int)buffer) == -1;
+				error = lseek(fh, nbytes - 1, (int)(intptr_t)buffer) == -1;
 				if (error == 0) {
 					error = read(fh, &temp, 1) != 1;
 				}
 			} else {
-				error = lseek(fh, nbytes, (int)buffer) == -1;
+				error = lseek(fh, nbytes, (int)(intptr_t)buffer) == -1;
 				if (error == 0) {
 					error = read(fh, &temp, 1) != 1;
 				}
@@ -164,7 +152,7 @@ long __cdecl Disk_VQA_Stream_Handler(VQAHandle *vqa, long action, void *buffer, 
 
 
 
-long __cdecl Memory_VQA_Stream_Handler(VQAHandle *vqa, long action, void *buffer, long nbytes)
+intptr_t __cdecl Memory_VQA_Stream_Handler(VQAHandle *vqa, long action, void *buffer, long nbytes)
 {
 	long error = 0;
 	int p;
@@ -208,7 +196,7 @@ long __cdecl Memory_VQA_Stream_Handler(VQAHandle *vqa, long action, void *buffer
 		 */
 		case VQACMD_SEEK:
 		case VQACMD_SEEKPEEK:
-			switch ((long)buffer) {
+			switch ((intptr_t)buffer) {
 
 				case 1:
 					cache->Offset += nbytes;
@@ -216,7 +204,7 @@ long __cdecl Memory_VQA_Stream_Handler(VQAHandle *vqa, long action, void *buffer
 					break;
 
 				case 0:
-					p = (int)cache->Buffer;
+					p = cache->FileOffset;
 					if (nbytes >= p) {
 						cache->Offset = nbytes - p;
 						break;
@@ -267,6 +255,3 @@ long __cdecl Memory_VQA_Stream_Handler(VQAHandle *vqa, long action, void *buffer
 
 	return(error);
 }
-#if defined(__clang__)
-#pragma clang diagnostic pop
-#endif

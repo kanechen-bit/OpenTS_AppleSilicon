@@ -30,7 +30,7 @@ class MixFileClass : public Node<MixFileClass *>
 
 
 		MixFileClass(char const *filename, PKey const * key);
-		virtual ~MixFileClass(void);
+		virtual ~MixFileClass(void) override;
 
 		static bool Free(char const *filename);
 		void Free(void);
@@ -38,22 +38,8 @@ class MixFileClass : public Node<MixFileClass *>
 		static bool Cache(char const *filename, Buffer const * buffer=NULL);
 		static bool Offset(char const *filename, void ** realptr = 0, MixFileClass ** mixfile = 0, int * offset = 0, int * size = 0);
 		static void const * Retrieve(char const *filename);
-
-		/*
-		**	Scans every mixfile currently loaded (cached in RAM or only on disk) for a member
-		**	whose bytes contain the supplied magic string. Used as a fallback when a scenario
-		**	index that the engine expects by name (e.g. "MISSIONS.PKT") is packed inside a
-		**	mixfile under a different member name, as Tiberian Sun 2.03 does. Returns a heap
-		**	copy of the first matching member (caller delete[]s it), or NULL.
-		*/
-		static char * Find_Member_Containing(char const * magic, int magic_len, int * out_size);
-
-		/*
-		**	Reads up to `length` bytes of member `index` (0-based) into `buffer`. Returns the
-		**	number of bytes read (0 on failure). Works whether the mixfile is cached in RAM or
-		**	only present on disk, so callers need not care which.
-		*/
-		int Read_Member(int index, char * buffer, int length) const;
+		void Search_After(MixFileClass * anchor);
+		void Search_Last(void);
 
 		struct SubBlock {
 			int CRC;				// CRC code for embedded file.
@@ -64,6 +50,7 @@ class MixFileClass : public Node<MixFileClass *>
 			int operator > (const SubBlock & two) const {return(CRC > two.CRC);};
 			int operator == (const SubBlock & two) const {return(CRC == two.CRC);};
 		};
+		static_assert(sizeof(SubBlock) == 12, "a MIX directory entry is 12 bytes on disk");
 
 	private:
 		static MixFileClass * Finder(char const * filename);
@@ -98,6 +85,7 @@ class MixFileClass : public Node<MixFileClass *>
 			short	count;
 			int	size;
 		};
+		static_assert(sizeof(FileHeader) == 6, "the MIX header is 6 bytes on disk");
 		#pragma pack()
 
 		/*
@@ -127,5 +115,5 @@ class MixFileClass : public Node<MixFileClass *>
 		*/
 		void * Data;						// Pointer to raw data.
 
-		static List<MixFileClass *> List;
+		static ::List<MixFileClass *> List;
 };

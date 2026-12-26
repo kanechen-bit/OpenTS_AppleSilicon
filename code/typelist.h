@@ -19,11 +19,6 @@
 #include "win.h"
 
 #include <new>
-#if defined(OPENTS_EXPERIMENTAL_NONWIN32)
-#include "port/com_stub.h"
-#else
-#include <objidl.h>
-#endif
 
 template<typename T>
 class TypeList : public DynamicVectorClass<T>

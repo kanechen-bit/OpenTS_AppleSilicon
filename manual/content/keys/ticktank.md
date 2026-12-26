@@ -1,18 +1,25 @@
 ---
 key: TickTank
-summary: Marks a deployed structure as a tick tank, which faces east and levels its gun as it digs in.
+summary: Marks a structure as the deployed form of a tick tank, which digs in facing east.
 see_also: [DeploysInto, UndeploysInto, DeployToFire]
 when_omitted:
   kind: value
   value: "no"
 ---
 
-The flag is one of the eight that make a structure [one of the deployed-vehicle kinds](/keys/deploysinto/). Such a structure is put down on the deploying vehicle's own cell rather than one cell away and returns to that cell when it undeploys, may be taken back down whether or not the session allows redeploying, and has sparks attached by [an EM pulse](/systems/emp-pulse/#what-a-pulse-reaches) as it is stunned.
+`TickTank=yes` makes a structure one of the [deployed-vehicle kinds](/keys/deploysinto/), and it shares their rules:
 
-Three effects follow from this flag.
+- It is put down on the deploying vehicle's own cell instead of one cell away, and the vehicle it packs up into appears on that same cell.
+- If it names an [`UndeploysInto`](/keys/undeploysinto/) vehicle, it can be packed up whether or not the session allows redeploying.
+- [An EM pulse](/systems/emp-pulse/#what-a-pulse-reaches) attaches sparks to it as it is stunned.
 
-- The deploy facing is east. A vehicle holds its deploy order until it has turned east, and the vehicle produced by a later undeploy is created facing east as well.
-- The structure is created with its barrel pitch level to the east, which an [`Artillary=yes`](/keys/artillary/) structure also gets.
-- A computer-controlled vehicle whose [`DeploysInto`](/keys/deploysinto/) names one digs in before firing, but only against another vehicle and only where its own cell could carry a building. Against infantry or a structure it stays mobile. [`DeployToFire=yes`](/keys/deploytofire/) on the vehicle overrides all of that and makes it dig in for every target.
+A tick tank deploys facing east. The vehicle holds its deploy order until it has turned east, and the vehicle created by a later pack-up also faces east.
 
-A computer-owned tick tank also packs itself up when it is handed a target beyond the range of a primary weapon that is not anti-aircraft: the target is dropped and the structure is sent straight into deconstruction, unless it is immobilized. [`Artillary=yes`](/keys/artillary/) and [`IsJuggernaut=yes`](/keys/isjuggernaut/) structures share that.
+A computer-controlled vehicle whose [`DeploysInto`](/keys/deploysinto/) names a `TickTank=yes` structure digs in before firing only when both hold:
+
+- its target is a vehicle;
+- its own cell is flat, holds no structure and has land that allows building.
+
+Against infantry, a structure or any other target it fires without deploying. [`DeployToFire=yes`](/keys/deploytofire/) on the vehicle overrides this rule and makes it dig in for every target, whoever owns it.
+
+A computer-owned tick tank can pack up when given a target outside the [chosen weapon's range](/systems/target-selection/#weapon-range). It stays deployed if immobilized or if it has no [`UndeploysInto`](/keys/undeploysinto/) vehicle.

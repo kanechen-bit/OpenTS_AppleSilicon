@@ -47,7 +47,6 @@
  *   BulletClass::~BulletClass -- Destructor for bullet objects.                               *
  * - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
 
-#define INCLUDE_COM
 #include "always.h"
 
 #include "bullet.h"
@@ -65,6 +64,7 @@
 #include "cell.h"
 #include "combat.h"
 #include "convert.h"
+#include "detmath.h"
 #include "draw.h"
 #include "empulse.h"
 #include "fly.h"
@@ -95,7 +95,6 @@
 #include <intrin.h>
 
 
-extern ULONG COMRefCount;
 
 
 /***********************************************************************************************
@@ -127,7 +126,6 @@ BulletClass::BulletClass(void) :
 	Fuse(),
 	IsBright(false),
 	SmoothedClosure(0),
-	field_A4(true),
 	IsLaunching(true),
 	BounceCount(0),
 	TarCom(NULL),
@@ -452,7 +450,7 @@ void BulletClass::AI(void)
 		 */
 		double & rotvar = Rule->MissileROTVar;
 		double phase = ((Frame + Fetch_ID()) % TICKS_PER_SECOND) * (1.0 / TICKS_PER_SECOND);
-		int rot = (std::sin(phase * DEG_TO_RAD(360)) * rotvar + (rotvar + 1)) * Class->ROT;
+		int rot = (DetMath::sin(phase * DEG_TO_RAD(360)) * rotvar + (rotvar + 1)) * Class->ROT;
 
 		/*
 		 * Allow a sharper turn over the last cell of the approach so that the
@@ -473,7 +471,7 @@ void BulletClass::AI(void)
 			is_aircraft = true;
 		}
 
-		distance = Projectile_Motion(coord, velocity, target_coord, DirType((Dir256)(IsLaunching == false ? rot : 0)), (bool &)is_aircraft, Class->IsAirburst, Class->IsVeryHigh);
+		distance = Projectile_Motion(coord, velocity, target_coord, DirType((Dir256)(IsLaunching == false ? rot : 0)), (bool &)is_aircraft, Class->IsAirburst, Class->IsVeryHigh, Class->IsLevel);
 		CellClass * cellptr = &Map[coord];
 		TVelocity3D<double> new_velocity = velocity;
 		Velocity = new_velocity;
@@ -489,7 +487,7 @@ void BulletClass::AI(void)
 		if (distance <= half_speed || HeightAGL <= 0) {
 			forced = true;
 			impact = IMPACT_NORMAL;
-			if (HeightAGL > 0 && !Class->IsAirburst) {
+			if (HeightAGL > 0 && !Class->IsAirburst && target_coord != COORD_NONE) {
 				coord = target_coord;
 			}
 		}
@@ -891,7 +889,7 @@ int BulletClass::Shape_Number(void) const
 	int shapenum = 0;
 
 	if (!Class->IsFaceless) {
-		shapenum = UnitClass::BodyShape[DirType(std::atan2(-Velocity.Y, Velocity.X)).As_Dir32()];
+		shapenum = UnitClass::BodyShape[DirType(DetMath::atan2(-Velocity.Y, Velocity.X)).As_Dir32()];
 	}
 
 	if (Class->AnimLow || Class->AnimHigh) {
@@ -1187,6 +1185,10 @@ bool BulletClass::Is_Forced_To_Explode(Coord & coord) const
 		return(true);
 	}
 
+	if (Class->IsLevel && !Is_Surface_Land(cellptr->Land_Type())) {
+		return(true);
+	}
+
 	/*
 	**	Bullets are generally more effective when they are fired at aircraft.
 	*/
@@ -1448,7 +1450,6 @@ void BulletClass::Serialize(SaveStreamClass & stream)
 	stream.Serialize(IsBright);
 	stream.Serialize(Velocity);
 	stream.Serialize(BounceCount);
-	stream.Serialize(field_A4);
 	stream.Serialize(IsLaunching);
 	stream.Serialize(TarCom);
 	stream.Serialize(MaxSpeed);
@@ -1458,35 +1459,6 @@ void BulletClass::Serialize(SaveStreamClass & stream)
 	stream.Serialize(AnimFrame);
 	stream.Serialize(AnimRate);
 	stream.Serialize(Range);
-}
-
-
-/// <summary>
-/// Takes out a reference on this projectile.
-/// This is the IUnknown implementation used by the COM machinery that owns projectiles.
-/// </summary>
-/// <returns>Returns with the number of references now outstanding.</returns>
-ULONG STDMETHODCALLTYPE BulletClass::AddRef(void)
-{
-	COMRefCount++;
-	return(InterlockedIncrement(&RefCount));
-}
-
-
-/// <summary>
-/// Drops a reference to this projectile.
-/// This is the IUnknown implementation. The projectile deletes itself when the last
-/// reference to it is released.
-/// </summary>
-/// <returns>Returns with the number of references still outstanding.</returns>
-ULONG STDMETHODCALLTYPE BulletClass::Release(void)
-{
-	COMRefCount--;
-	ULONG count = InterlockedDecrement(&RefCount);
-	if (count == 0) {
-		delete this;
-	}
-	return(count);
 }
 
 
@@ -1507,9 +1479,7 @@ bool BulletClass::Is_Homing(void) const
 
 /// <summary>
 /// Creates a projectile and fills in the data for the shot.
-/// This routine is used by the weapon firing code in place of a bare new -- projectiles are
-/// COM objects, so the instance must come from the class factory. The projectile is inert
-/// until it is unlimboed with a starting position and velocity.
+/// The projectile is inert until it is unlimboed with a starting position and velocity.
 /// </summary>
 /// <param name="payback">The object that fired the shot. It receives credit for any kill.</param>
 /// <param name="strength">The damage the projectile will inflict when it detonates.</param>
@@ -1518,12 +1488,7 @@ bool BulletClass::Is_Homing(void) const
 /// made.</returns>
 BulletClass * Create_Bullet(BulletTypeClass const *type, AbstractClass *target, TechnoClass *payback, int strength, WarheadTypeClass const *warhead, int max_speed, int range, bool bright)
 {
-	LPVOID unk = NULL;
-	if (FAILED(CoCreateInstance(CLSID_BulletClass, NULL, CLSCTX_INPROC_SERVER|CLSCTX_INPROC_HANDLER|CLSCTX_LOCAL_SERVER, IID_IUnknown, &unk))) {
-		return(NULL);
-	}
-
-	BulletClass * bullet = (BulletClass *)unk;
+	BulletClass * bullet = new BulletClass;
 	bullet->Set_Bullet_Data(type, target, payback, strength, warhead, max_speed, range, bright);
 	return(bullet);
 }
@@ -1570,17 +1535,9 @@ RTTIType BulletClass::Fetch_RTTI(void) const
 }
 
 
-/// <summary>
-/// Fetches the class identifier for this projectile.
-/// This is the IPersist implementation the save and load machinery uses to recognize which
-/// kind of object it is about to read back from the stream.
-/// </summary>
-/// <returns>Returns with S_OK, or E_POINTER if no destination was supplied.</returns>
-HRESULT STDMETHODCALLTYPE BulletClass::GetClassID(CLSID * retval)
+ClassID BulletClass::Class_ID(void) const
 {
-	if (retval == NULL) return(E_POINTER);
-	*retval = CLSID_BulletClass;
-	return(S_OK);
+	return(ClassID_BulletClass);
 }
 
 

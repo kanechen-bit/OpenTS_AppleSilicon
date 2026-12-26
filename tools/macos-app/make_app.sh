@@ -1,34 +1,19 @@
 #!/bin/sh
 #
-# Assemble OpenTS_AppleSilicon.app -- the macOS application bundle for the
-# OpenTS engine.
+# Assemble OpenTS.app, the macOS application bundle for the OpenTS engine.
 #
 #   ./make_app.sh [output-directory]
 #
-# The bundle holds three things:
+# The bundle holds:
 #
-#   Contents/MacOS/OpenTS           the launcher, and the bundle's main executable
-#   Contents/MacOS/OpenTS-engine    the engine, named apart from the launcher so
-#                                   the two never collide
-#   Contents/Resources/             the icon, the shipped SUN.INI, and the licence
-#                                   texts, none of which the engine opens at runtime
+#   Contents/MacOS/OpenTS           the launcher and the bundle's main executable
+#   Contents/MacOS/OpenTS-engine    the engine
+#   Contents/MacOS/ui               a link to Resources/ui, which the engine reads
+#   Contents/Resources/             the icon, the ui files, and the licence texts
 #
-# The .app is named OpenTS_AppleSilicon so it is distinguishable from upstream's
-# OpenTS.app in the Finder and in the Dock: two bundles with the same name and
-# the same icon, differing only by which is selected, is a support problem
-# waiting to happen. CFBundleName stays "OpenTS" because that is the name the
-# menu bar and the About window show, and the project is still OpenTS.
-#
-# Two layout rules that are easy to get wrong and hard to debug afterwards:
-#
-#   * SUN.INI goes in Resources, NOT in MacOS. macOS refuses to seal a bundle whose
-#     executable directory holds files the signature does not describe, and the
-#     resulting app dies at launch with a bare "damaged" message.
-#   * Nothing may be written inside the bundle at runtime. The engine's debug log
-#     would be the obvious offender, so the launcher points it at the user
-#     directory with OPENTS_DEBUG_DIR before handing over. A broken seal does not
-#     stop an unsigned-ad-hoc app from running, but it does break notarization and
-#     it makes Gatekeeper refuse the app on any machine but this one.
+# Only code goes in Contents/MacOS: codesign rejects other files there. Nothing
+# writes inside the bundle at runtime; the launcher passes a user directory under
+# ~/Library/Application Support/OpenTS, and the engine keeps its logs there.
 #
 set -eu
 
@@ -36,14 +21,15 @@ script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 repo_root=$(CDPATH= cd -- "$script_dir/../.." && pwd)
 
 output_dir="${1:-$repo_root/dist}"
-app="$output_dir/OpenTS_AppleSilicon.app"
+app="$output_dir/OpenTS.app"
 
-engine="${OPENTS_ENGINE:-$repo_root/build/bin/Game}"
+build_dir="${OPENTS_BUILD_DIR:-$repo_root/build/macos}"
+engine="${OPENTS_ENGINE:-$build_dir/bin/Game}"
 
 if [ ! -x "$engine" ]; then
 	echo "make_app.sh: no engine binary at $engine" >&2
 	echo "  build it first:" >&2
-	echo "    cmake --build $repo_root/build --target Game -j\$(sysctl -n hw.ncpu)" >&2
+	echo "    cmake --build $build_dir" >&2
 	exit 1
 fi
 
@@ -51,7 +37,6 @@ mkdir -p "$output_dir"
 
 # Settings the port was tuned with. Copied to the user directory on first run, so a
 # fresh install comes up supersampled and sharp rather than on engine defaults.
-settings_template="$repo_root/tools/macos-app/SUN.INI"
 
 echo "make_app.sh: building the launcher"
 # The same deployment target the engine is built with, so the launcher does not
@@ -62,8 +47,8 @@ echo "make_app.sh: building the launcher"
 # Falls back to 12.0 when the cache is absent, which is the same default
 # CMakeLists.txt applies.
 deployment_target=$(sed -n 's/^CMAKE_OSX_DEPLOYMENT_TARGET:[^=]*=//p' \
-	"$repo_root/build/CMakeCache.txt" 2>/dev/null | head -1)
-: "${deployment_target:=12.0}"
+	"$build_dir/CMakeCache.txt" 2>/dev/null | head -1)
+: "${deployment_target:=13.3}"
 
 clang \
 	-x objective-c \
@@ -75,7 +60,7 @@ clang \
 
 echo "make_app.sh: laying out the bundle"
 rm -rf "$app"
-mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$app/Contents/Resources/Saved Games"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 
 mv "$output_dir/.launcher.tmp" "$app/Contents/MacOS/OpenTS"
 chmod +x "$app/Contents/MacOS/OpenTS"
@@ -83,7 +68,10 @@ chmod +x "$app/Contents/MacOS/OpenTS"
 cp "$engine" "$app/Contents/MacOS/OpenTS-engine"
 chmod +x "$app/Contents/MacOS/OpenTS-engine"
 
-cp "$settings_template" "$app/Contents/Resources/SUN.INI"
+# The engine reads ui/ beside its executable; the files live in Resources so the
+# signature seals them as resources rather than as code.
+cp -R "$(dirname "$engine")/ui" "$app/Contents/Resources/ui"
+ln -s ../Resources/ui "$app/Contents/MacOS/ui"
 
 for licence in LICENSE.md THIRD_PARTY_NOTICES.md ACKNOWLEDGEMENTS.md; do
 	if [ -f "$repo_root/$licence" ]; then
@@ -112,9 +100,9 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>0.2.0</string>
+	<string>__VERSION__</string>
 	<key>CFBundleVersion</key>
-	<string>0.2.0</string>
+	<string>__VERSION__</string>
 	<key>CFBundleInfoDictionaryVersion</key>
 	<string>6.0</string>
 	<key>LSMinimumSystemVersion</key>
@@ -153,7 +141,8 @@ PLIST
 # with `sed -i`: the in-place form differs between BSD and GNU sed, and this
 # script has to run on a build machine as well as this one.
 plutil_file="$app/Contents/Info.plist"
-sed "s/__DEPLOYMENT_TARGET__/$deployment_target/" "$plutil_file" > "$plutil_file.tmp"
+version=$(sed -n 's/^project(OpenTS VERSION \([0-9.]*\).*/\1/p' "$repo_root/CMakeLists.txt")
+sed -e "s/__DEPLOYMENT_TARGET__/$deployment_target/" -e "s/__VERSION__/$version/g" "$plutil_file" > "$plutil_file.tmp"
 mv "$plutil_file.tmp" "$plutil_file"
 
 plutil -lint "$app/Contents/Info.plist" > /dev/null
@@ -234,10 +223,10 @@ if [ "$sign_identity" = "-" ]; then
          OPENTS_SIGN_IDENTITY="Developer ID Application: ..." make_app.sh
 
     3. Notarize. notarytool takes an archive rather than a bare bundle:
-         ditto -c -k --keepParent dist/OpenTS_AppleSilicon.app dist/OpenTS.zip
+         ditto -c -k --keepParent dist/OpenTS.app dist/OpenTS.zip
          xcrun notarytool submit dist/OpenTS.zip \
              --keychain-profile <profile> --wait
-         xcrun stapler staple dist/OpenTS_AppleSilicon.app
+         xcrun stapler staple dist/OpenTS.app
 
        The keychain profile stores an app-specific password:
          xcrun notarytool store-credentials <profile>

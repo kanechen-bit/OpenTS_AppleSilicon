@@ -7,14 +7,21 @@ when_omitted:
   value: "0"
 ---
 
-The figure is a count of 256ths of a full circle stepped through per game frame, clamped to 127. A turn is timed by dividing its arc by that step, and the widest arc anything turns through is a half circle, so a full about-face takes 128 divided by the figure in frames: the stock `ROT=5` of a Titan or a dropship comes to 25 frames, a little under two seconds. Both the body facing and the turret facing are set from the same figure.
+`ROT` is how far an object's facing turns each game frame, in 256ths of a full circle. Values above `127` count as `127`. No facing turns through more than a half circle, so the longest turn takes 128 divided by `ROT` frames, rounded down. At `ROT=5`, the example below turns to face the opposite way in 25 frames.
 
-A figure of zero — and any negative figure, which the clamp leaves alone — means the facing never turns at all. It snaps to whatever direction it is given the moment it is given, and the object always reads as facing where it wants to face.
+```ini title="rules.ini"
+[MYDROP] ; an AircraftType registered in [AircraftTypes]
+ROT=5
+```
 
-Infantry are the exception: an infantry instance has its rate fixed at the maximum of 127 as it is created, whatever its type sets here. Healing damage and a repair over the radio both replace that with the type's own figure, so an infantry type that leaves the key out stops turning smoothly once it has been healed.
+Vehicles and aircraft turn both their body and their turret at this rate. A structure turns its turret at it. A hover vehicle's direction of travel swings at twice the rate, still capped at `127`. An object with the jumpjet locomotor turns its body in flight at [`TurnRate`](/keys/turnrate/) from `[JumpjetControls]` instead.
 
-:::caution[A tunnelling type at zero burrows instantly]
-The tunnel locomotor times both its dig-in and its surfacing by dividing 64 by this figure, and the dig-in figure is divided by [`TunnelSpeed`](/keys/tunnelspeed/) as well. A type carrying [`Locomotor={4A582743-9839-11D1-B709-00A024DDAFD1}`](/keys/locomotor/) therefore divides by zero when it burrows. The division is a floating-point one, so nothing breaks: both rotations report themselves complete the instant they begin. Both stock burrowers carry a figure of their own.
+`ROT=0` means the facing never turns gradually: it points in each new direction the moment it is given one. Values from `-1` to `-128` do the same. Lower values wrap around, and some of them produce an ordinary turning rate.
+
+An infantryman with the walk locomotor turns to each new facing at once, whatever `ROT` says. `ROT` matters only for an InfantryType whose [`Locomotor`](/keys/locomotor/) turns gradually. Such an infantryman starts at the maximum rate of `127`, which completes any turn within one frame. It switches to its type's `ROT` once a healing weapon hits it or a repair structure services it.
+
+:::caution[Give a tunneling type a ROT above zero]
+A type with the tunnel locomotor, [`Locomotor={4A582743-9839-11D1-B709-00A024DDAFD1}`](/keys/locomotor/), times its dig-in and its surfacing from `ROT`. Digging in takes 64 / (`ROT` × [`TunnelSpeed`](/keys/tunnelspeed/)) frames and surfacing takes 64 / `ROT` frames, each rounded down. At `ROT=0` both finish the instant they begin.
 :::
 
-A warhead with a limpet factor reduces a rate of turn in proportion to the speed it drains, but the object it reduces is the one that fired the shot rather than the object it hit, and that firer removes itself from the game on the same step. No object's rate of turn is ever changed by the reduction: the target keeps the turn rate its own type gives it and loses only speed.
+A [`LimpetFactor`](/keys/limpetfactor/) warhead slows the vehicle it hits but not its turning, which stays at its type's `ROT`.

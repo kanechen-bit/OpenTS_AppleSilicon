@@ -1,20 +1,16 @@
 ---
 key: Armory
-summary: Admits one infantry at a time and promotes it when the servicing delay elapses.
+summary: Promotes one infantryman at a time after a delay.
 see_also: ["system:veterancy"]
 when_omitted:
   kind: value
   value: "no"
 ---
 
-A building with this flag offers the enter cursor to a player-controlled infantry of an allied house, provided that infantry is not already elite and the building is switched on, out of construction, not already servicing someone, and still holds ammunition. Admitting the infantry costs one point of the building's [`Ammo`](/keys/ammo/) pool, and an armory — like a hospital — is exempt from the instant ammunition reload other buildings receive, so the pool only ever goes down.
+You can send infantry below elite rank to your armory or an ally's. If the armory is busy, they [wait beside it](/systems/repair/#hospitals-and-armories). [`IRepairRate`](/keys/irepairrate/) sets the delay before promotion. At the default settings, one promotion takes about fourteen times as long as one hospital healing step.
 
-Once the servicing counter set by [`IRepairRate`](/keys/irepairrate/) runs out, the occupant is promoted and released. [Promotion without kills](/systems/veterancy/#promotion-without-kills) covers where that promotion sits among the other non-combat sources.
+The armory promotes infantry below rookie rank to veteran and promotes rookies and veterans directly to elite, subject to [`VeteranCap`](/keys/veterancap/). At the default cap of `1`, a rookie becomes a veteran and a veteran gains no rank. See [Promotion without kills](/systems/veterancy/#promotion-without-kills).
 
-:::caution[The promotion skips the veteran rank]
-An occupant below rookie is raised to veteran; everything else is raised straight to elite. A rookie therefore leaves the building elite, while a veteran gains a rank it could have reached by fighting.
-:::
+Set [`Ammo`](/keys/ammo/) to limit visits to each armory. Each admission counts even if the infantryman's rank cannot increase. Omit `Ammo` or set it to a negative value for unlimited visits.
 
-:::caution[An unset ammunition pool allows exactly one visit]
-A building type that names no `Ammo` starts its pool at `-1`, which passes the non-zero entry test; the decrement on the first admission then clamps the pool to zero. Because an armory is never restocked, the enter cursor is refused from then on, so the building promotes exactly one infantry in its lifetime. Give the type an explicit `Ammo` count for the number of promotions it should hand out.
-:::
+Set a [rally point](/systems/production/#rally-points) to direct infantry after they leave the armory.

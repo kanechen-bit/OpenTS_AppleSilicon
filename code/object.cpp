@@ -648,10 +648,6 @@ void ObjectClass::Hidden(void)
  *    This routine is called when the object needs to look around the terrain. For player      *
  *    owned objects, the terrain is revealed. For non-player objects, not effect occurs.       *
  *                                                                                             *
- * INPUT:   incremental -- If true, then the looking algorithm will only examine the edges     *
- *                         of the sight range. This is more efficient and work well if the     *
- *                         object has only moved one cell since the last time it has performed *
- *                         the look operation.                                                 *
  *                                                                                             *
  * OUTPUT:  none                                                                               *
  *                                                                                             *
@@ -660,7 +656,7 @@ void ObjectClass::Hidden(void)
  * HISTORY:                                                                                    *
  *   09/21/1995 JLB : Created.                                                                 *
  *=============================================================================================*/
-void ObjectClass::Look(bool, bool)
+void ObjectClass::Look(bool)
 {
 	assert(this != NULL);
 }
@@ -939,26 +935,10 @@ void ObjectClass::Repair(int )
 }
 
 
-/***********************************************************************************************
- * ObjectClass::Sell_Back -- Sells the object -- if possible.                                  *
- *                                                                                             *
- *    This routine is called to sell back the object. Override this routine for the more       *
- *    sophisticated objects that can actually be sold back. Normal objects can't be sold and   *
- *    this routine does nothing as a consequence.                                              *
- *                                                                                             *
- * INPUT:   control  -- How to control the sell state of this object.                          *
- *                      0  = stop selling.                                                     *
- *                      1  = start selling.                                                    *
- *                      -1 = toggle selling state.                                             *
- *                                                                                             *
- * OUTPUT:  none                                                                               *
- *                                                                                             *
- * WARNINGS:   none                                                                            *
- *                                                                                             *
- * HISTORY:                                                                                    *
- *   07/19/1995 JLB : Created.                                                                 *
- *=============================================================================================*/
-void ObjectClass::Sell_Back(int )
+/// <summary>
+/// Objects that support selling override this method.
+/// </summary>
+void ObjectClass::Sell_Back()
 {
 	assert(this != NULL);
 }
@@ -1070,7 +1050,7 @@ bool ObjectClass::Select(void)
 	if (CurrentObject.Count() > 0) {
 		HouseClass * tryhptr = Owner_HouseClass();
 		HouseClass * oldhptr = CurrentObject[0]->Owner_HouseClass();
-		if (oldhptr->Is_Player_Control() != tryhptr->Is_Player_Control() || !oldhptr->Is_Player_Control()) {
+		if (oldhptr->Is_Player_Commanded() != tryhptr->Is_Player_Commanded() || !oldhptr->Is_Player_Commanded()) {
 			Unselect_All();
 		}
 	}
@@ -1335,7 +1315,7 @@ bool ObjectClass::Limbo(void)
 		/*
 		**	Remove the object from the logic processing list.
 		*/
-		if (Class_Of() != NULL && Class_Of()->IsSentient && (Session.Type == GAME_NORMAL || Session.Type == GAME_SKIRMISH || Fetch_ID() != -2)) {
+		if (Class_Of() != NULL && Class_Of()->IsSentient) {
 			Logic.Remove(this);
 		}
 
@@ -1408,7 +1388,7 @@ bool ObjectClass::Unlimbo(Coord const & coord, Dir256 )
 
 					if (objclass != NULL) {
 
-						if (objclass->IsSentient && (Session.Type == GAME_NORMAL || Session.Type == GAME_SKIRMISH || Fetch_ID() != -2)) {
+						if (objclass->IsSentient) {
 							Logic.Submit(this);
 						}
 
@@ -1631,7 +1611,7 @@ ResultType ObjectClass::Take_Damage(int & damage, int distance, WarheadTypeClass
 		**	it's forced damage, in which case we want full damage.
 		*/
 		if (!forced) {
-			damage = Modify_Damage(damage, warhead, Class_Of()->Armor, distance);
+			damage = Modify_Damage(damage, warhead, *this, distance);
 		}
 		if (damage == 0) return(RESULT_NONE);
 
@@ -2250,27 +2230,25 @@ void ObjectClass::Compute_CRC(CRCEngine & crc) const
 {
 	BASECLASS::Compute_CRC(crc);
 
+	crc(Riser.X);
+	crc(Riser.Y);
+	crc(Riser.Z);
 	if (Next != NULL) {
 		crc(Next->Fetch_ID());
 	}
-
-	if (Tag != NULL) {
-		crc(Tag->Fetch_ID());
-	}
-
+	// A tag is never given an ID, so its type's heap position is hashed, or -1 for none.
+	crc(Tag != NULL ? Tag->Class->Fetch_Heap_ID() : -1);
 	crc(Strength);
 	crc(IsDown);
 	crc(IsToDamage);
-	if (Session.Type == GAME_NORMAL || Session.Type == GAME_SKIRMISH) {
-		crc(IsToDisplay);
-		crc(IsSelected);
-	}
 	crc(IsInLimbo);
 	crc(IsAnimAttached);
 	crc(IsOnBridge);
 	crc(IsFalling);
 	crc(IsToExplode);
 	crc(IsActive);
+	crc((int)Layer);
+	crc(IsSubmittedToLayer);
 	crc(Position.X);
 	crc(Position.Y);
 	crc(Position.Z);
@@ -2693,6 +2671,23 @@ bool ObjectClass::In_Air(void) const
 		return(true);
 	}
 	return(false);
+}
+
+
+/// <summary>
+/// Classifies this object for the projectiles that may hit it: air while it is in the air,
+/// land on a bridge, and otherwise surface or land by the cell holding its center, so a
+/// structure is classified by its middle cell.
+/// </summary>
+TargetKindType ObjectClass::Target_Kind(void) const
+{
+	if (In_Air()) {
+		return(TARGET_KIND_AIR);
+	}
+	if (IsOnBridge) {
+		return(TARGET_KIND_LAND);
+	}
+	return(Map[Center_Coord()].Target_Kind());
 }
 
 

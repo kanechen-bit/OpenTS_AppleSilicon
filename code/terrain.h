@@ -59,8 +59,8 @@ class TerrainClass : public ObjectClass, public StageClass
 		TerrainClass(TerrainTypeClass const * type, Cell const & cell);
 		virtual ~TerrainClass(void) override;
 
-		virtual HRESULT STDMETHODCALLTYPE GetClassID(CLSID * retval) override;
-		virtual HRESULT STDMETHODCALLTYPE Load(IStream * stream) override;
+		virtual ClassID Class_ID(void) const override;
+		virtual bool Load(SaveStreamClass & stream) override;
 
 		virtual void Serialize(SaveStreamClass & stream) override;
 		virtual void Post_Load(void) override;
@@ -137,10 +137,6 @@ class TerrainClass : public ObjectClass, public StageClass
 		**	in fact crumbling at this time?
 		*/
 		bool IsCrumbling;
-
-		/// Unused
-		int Unused1;
-		int Unused2;
 
 		/*
 		 * This is the position of this terrain object in absolute tactical pixel space,

@@ -73,21 +73,6 @@
 #include	"video.h"
 #include    "../lcw.h"
 
-// OpenTS diag probe (temporary, remove before clean build):
-extern void Movie_Diag(char const * fmt, ...);
-
-#if defined(__clang__)
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Wshorten-64-to-32"
-// OpenTS 64-bit port note: every -Wshorten-64-to-32 site in this translation
-// unit was individually reviewed. All values are bounded by the VQA format -
-// frame counts fit in int, image strides are bufwidth*4, and file offsets/sizes
-// are < 2 GB - and the single pointer-difference offset is self-correcting under
-// the codebase's consistent (int)(long)pointer truncation. No value can exceed
-// INT_MAX / 2^32, so the implicit conversions are lossless. See
-// OpenTS-Phase0-64bit-Audit.md, "VQALib codec triage".
-#endif
-
 //forward declarations
 _STATIC long Select_Frame(VQAHandleP *vqap);
 _STATIC void Prepare_Frame(VQAHandleP *vqap);
@@ -436,12 +421,12 @@ STATIC long Select_Frame(VQAHandleP *vqap)
 		/* Dispatch any pending frame events. */
 		if (config->EventHandler != NULL) {
 			if (curframe->Flags & VQAFRMF_LOOPED) {
-				config->EventHandler((VQAHandle *)vqap, VQAEVENT_LOOPED, (void *)curframe->FrameNum, vqap->LoopID);
+				config->EventHandler((VQAHandle *)vqap, VQAEVENT_LOOPED, (void *)(intptr_t)curframe->FrameNum, vqap->LoopID);
 				curframe->Flags &= ~VQAFRMF_LOOPED;
 			}
 
 			if (curframe->Flags & VQAFRMF_LOOPJMP) {
-				config->EventHandler((VQAHandle *)vqap, VQAEVENT_LOOPJUMP, (void *)curframe->FrameNum, vqap->LoopID);
+				config->EventHandler((VQAHandle *)vqap, VQAEVENT_LOOPJUMP, (void *)(intptr_t)curframe->FrameNum, vqap->LoopID);
 				curframe->Flags &= ~VQAFRMF_LOOPJMP;
 			}
 
@@ -815,33 +800,6 @@ void VQA_UnVQFrame(VQAHandleP *vqap, VQAFrameNode *frame)
 	config = &vqap->Config;
 	drawer = &vqap->Drawer;
 	codebk = frame->Codebook;
-
-	// OpenTS diag probe (temporary, remove before clean build):
-	{
-		static int unvq_log_count = 0;
-		if (unvq_log_count < 3) {
-			unvq_log_count++;
-			Movie_Diag("UnVQ: call#%d frame=%p drawer=%p ImageBuf=%p ImageWidth=%ld ScreenOffset=%ld BPR=%ld Rows=%ld UnVQ1=%p UnVQ2=%p\n",
-				unvq_log_count, (void *)frame, (void *)drawer, (void *)drawer->ImageBuf,
-				(long)drawer->ImageWidth, (long)drawer->ScreenOffset,
-				(long)drawer->BlocksPerRow, (long)drawer->NumRows,
-				(void *)vqap->UnVQ1, (void *)vqap->UnVQ2);
-			if (frame == NULL) {
-				Movie_Diag("UnVQ: !! frame is NULL\n");
-			} else {
-				Movie_Diag("UnVQ: frame->Codebook=%p frame->Pointers=%p frame->Flags=0x%X RSDCOMP=%d\n",
-					(void *)frame->Codebook, (void *)frame->Pointers, (unsigned)frame->Flags,
-					(int)((frame->Flags & VQAFRMF_RSDCOMP) != 0));
-				if (frame->Codebook == NULL) {
-					Movie_Diag("UnVQ: !! frame->Codebook is NULL\n");
-				} else {
-					Movie_Diag("UnVQ: codebk->Buffer=%p codebk->Flags=0x%X cbSize=%u\n",
-						(void *)frame->Codebook->Buffer, (unsigned)frame->Codebook->Flags,
-						(unsigned)frame->Codebook->CodebookSize);
-				}
-			}
-		}
-	}
 
 	if (!(drawer->Flags & VQADRWF_STEP)) {
 
@@ -1287,6 +1245,3 @@ STATIC long PageFlip_Nop(VQAHandle *vqa)
 
 	return(VQAERR_NONE);
 }
-#if defined(__clang__)
-#pragma clang diagnostic pop
-#endif

@@ -7,7 +7,6 @@
  * See LICENSE.md for applicable additional terms and warranty disclaimers.
  ******************************************************************************/
 
-#define INCLUDE_COM
 #include "always.h"
 
 #include "aitrig.h"
@@ -92,17 +91,9 @@ AITriggerTypeClass::~AITriggerTypeClass(void)
 }
 
 
-/// <summary>
-/// Fetches the class identifier of this object.
-/// The save game system uses this identifier to work out which class to build when the
-/// object is read back in.
-/// </summary>
-/// <returns>Returns with S_OK, or E_POINTER if no destination was supplied.</returns>
-HRESULT STDMETHODCALLTYPE AITriggerTypeClass::GetClassID(CLSID * retval)
+ClassID AITriggerTypeClass::Class_ID(void) const
 {
-	if (retval == NULL) return(E_POINTER);
-	*retval = CLSID_AITriggerTypeClass;
-	return(S_OK);
+	return(ClassID_AITriggerTypeClass);
 }
 
 
@@ -156,9 +147,21 @@ void AITriggerTypeClass::Compute_CRC(CRCEngine & crc) const
 	crc(Type);
 	crc(Scope);
 	crc(TrigHouse);
+	crc(IsEnabled);
 	crc(House);
+	crc(MultiSide);
 	crc(TechLevelNeeded);
-
+	crc(CurWeight);
+	crc(MinWeight);
+	crc(MaxWeight);
+	crc(IsAvailableInSkirmish);
+	crc(IsForBaseDefense);
+	crc(IsEnabledInEasy);
+	crc(IsEnabledInMedium);
+	crc(IsEnabledInHard);
+	if (ConditionObject != NULL) crc(ConditionObject->Fetch_ID());
+	if (TeamTypeOne != NULL) crc(TeamTypeOne->HeapID);
+	if (TeamTypeTwo != NULL) crc(TeamTypeTwo->HeapID);
 	switch (Type) {
 		case AIT_ENEMY_OWNS_X_COND_N:
 		case AIT_HOUSE_OWNS_X_COND_N:
@@ -167,16 +170,8 @@ void AITriggerTypeClass::Compute_CRC(CRCEngine & crc) const
 			crc(Params.Condition);
 			break;
 	}
-
-	crc(CurWeight);
-	crc(MinWeight);
-	crc(MaxWeight);
-	crc(IsAvailableInSkirmish);
-	crc(IsEnabledInEasy);
-	crc(IsEnabledInMedium);
-	crc(IsEnabledInHard);
-	crc(MultiSide);
-	crc(IsForBaseDefense);
+	crc(TimesSucceded);
+	crc(TimesExecuted);
 }
 
 /// Spring?

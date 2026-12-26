@@ -1,12 +1,14 @@
 ---
 key: AllowShroudedSubteranneanMoves
-summary: Whether a subterranean unit accepts a click on an object standing under the shroud.
+summary: Whether a subterranean unit accepts a click on an object standing under the shroud, and follows a rally point into the shroud.
 see_also: ["system:map-visibility", MoveToShroud]
 when_omitted:
   kind: value
   value: "no"
 ---
 
-At the default a move click that would send a subterranean unit — one whose type takes the [`Subterannean` movement zone](/reference/enums/movement-zone/) — onto a shrouded object is swallowed: the click is consumed and no mission is assigned, so the unit stands still. Setting the key to `yes` lets the same click through to the ordinary move handling.
+A subterranean unit is one whose type takes the [`Subterannean` movement zone](/reference/enums/movement-zone/). At `no`, a move click that would send one onto an object under the shroud does nothing: the click is used up, the unit gets no order, and it stays where it is. At `yes`, the same click gives an ordinary move order.
 
-An aircraft is swallowed at the same test and has no equivalent setting. The rule covers a click on an object; a click on shrouded ground is governed by [`MoveToShroud`](/keys/movetoshroud/) instead.
+Aircraft ignore a move click onto a shrouded object in the same way, and no setting changes that for them. The key covers only a click on an object. A click on shrouded ground follows [`MoveToShroud`](/keys/movetoshroud/) instead.
+
+At `no`, a player's subterranean unit leaving a factory also ignores a rally point that is still shrouded for the player. At `yes`, it follows the rally point if its type also allows `MoveToShroud`, as [rally points](/systems/production/#rally-points) describes.

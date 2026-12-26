@@ -7,7 +7,6 @@
  * See LICENSE.md for applicable additional terms and warranty disclaimers.
  ******************************************************************************/
 
-#define INCLUDE_COM
 #include "always.h"
 
 #include "light.h"
@@ -33,6 +32,11 @@ DynamicVectorClass<LightSourceClass *> LightSources;
 DynamicVectorClass<LightSourceClass::PendingCellClass *> LightSourceClass::PendingCells;
 
 bool LightSourceClass::Recalc = true;
+
+// Where Process_Lighting is in the queue, kept between calls so the work can span frames.
+static int _pending_index = 0;
+static int _pending_remaining = 0;
+static bool _commit_ready = false;
 
 
 /// <summary>
@@ -90,7 +94,7 @@ LightSourceClass::~LightSourceClass(void)
 
 
 /// <summary>
-/// Destroys every light source in the game.
+/// Destroys every light source in the game and drops the cells still waiting to be relit.
 /// This routine is used when tearing a scenario down. Cell recalculation is held off
 /// while the lights go away, so the map is not rebuilt once for every light removed.
 /// </summary>
@@ -100,10 +104,16 @@ void LightSourceClass::Reset(void)
 
 	while (LightSources.Count() != 0) {
 
-		LightSourceClass * light = LightSources[0];
-		delete light;
-		LightSources.Delete_Index(0);
+		delete LightSources[0];
 	}
+
+	for (int index = 0; index < PendingCells.Count(); index++) {
+		delete PendingCells[index];
+	}
+	PendingCells.Clear();
+	_pending_index = 0;
+	_pending_remaining = 0;
+	_commit_ready = false;
 
 	Recalc = true;
 }
@@ -197,9 +207,6 @@ void LightSourceClass::Process_Lighting(int time_budget_ms, bool force)
 
 	static unsigned _update_interval = 50;
 	static unsigned _last_update_frame = 0;
-	static int _pending_index = 0;
-	static int _pending_remaining = 0;
-	static bool _commit_ready = false;
 
 	_update_frames++;
 
@@ -278,16 +285,9 @@ void LightSourceClass::Compute_CRC(CRCEngine & crc) const
 }
 
 
-/// <summary>
-/// Fetches the class identifier this object is persisted under.
-/// </summary>
-/// <param name="retval">Destination for the class identifier.</param>
-/// <returns>Returns with S_OK, or E_POINTER if no destination was supplied.</returns>
-HRESULT STDMETHODCALLTYPE LightSourceClass::GetClassID(CLSID * retval)
+ClassID LightSourceClass::Class_ID(void) const
 {
-	if (retval == NULL) return(E_POINTER);
-	*retval = CLSID_LightSource;
-	return(S_OK);
+	return(ClassID_LightSource);
 }
 
 

@@ -40,6 +40,8 @@
 
 #include "result.hh"
 
+class BuildingClass;
+class BuildingTypeClass;
 class TeamTypeClass;
 class ScriptClass;
 class TechnoClass;
@@ -111,9 +113,6 @@ class TeamClass : public AbstractClass
 		*/
 		AbstractClass * MissionTarget;
 		AbstractClass * Target;
-
-		/// Unused
-		void * UnusedPtr1;
 
 		/*
 		**	This is the total number of members in this team.
@@ -262,10 +261,10 @@ class TeamClass : public AbstractClass
 		/*
 		 * Constructors, destructors, and persistence.
 		 */
-		TeamClass(TeamTypeClass const * team=0, HouseClass * owner=0, void * = NULL);
+		TeamClass(TeamTypeClass const * team=0, HouseClass * owner=0);
 		virtual ~TeamClass(void) override;
 
-		virtual HRESULT STDMETHODCALLTYPE GetClassID(CLSID * retval) override;
+		virtual ClassID Class_ID(void) const override;
 
 		virtual void Serialize(SaveStreamClass & stream) override;
 
@@ -286,8 +285,8 @@ class TeamClass : public AbstractClass
 		/*
 		 * Per frame processing and teardown.
 		 */
-		void AI(void);
-		void Detach(AbstractClass const * target, bool all);
+		void AI(void) override;
+		void Detach(AbstractClass const * target, bool all) override;
 		void Took_Damage(FootClass * obj, ResultType result, TechnoClass * source);
 
 		/*
@@ -305,10 +304,15 @@ class TeamClass : public AbstractClass
 
 		static void Suspend_Teams(int priority, HouseClass const * house);
 #ifdef _DEBUG
-		void Debug_Dump(MonoClass * mono) const;
+		void Debug_Dump(MonoClass * mono) const override;
 #endif
 
 	private:
+
+		bool Any_Member_May_Retaliate(TechnoClass const * source) const;
+		bool Any_Member_May_Reach(BuildingClass const * building) const;
+		BuildingClass * Pick_Building_With_Property(BuildingTypeClass const * type, HouseClass const * house, TargetPropertyType prop) const;
+		void Keep_Up_With_Team(FootClass * unit) const;
 
 		/*
 		 * The team mission handlers, one for each TeamMissionType. They are declared in

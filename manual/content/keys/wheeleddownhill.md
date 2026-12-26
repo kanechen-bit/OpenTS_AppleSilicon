@@ -7,10 +7,19 @@ when_omitted:
   value: "1"
 ---
 
-Each cell of a vehicle's journey is costed as a fraction of full speed, drawn from the movement table its [`SpeedType`](/keys/speedtype/) selects, and that fraction is multiplied by this value when the ground under the destination cell stands lower than the ground under the vehicle. A step of two or more terrain levels is costed from the Road row of that table rather than from the destination's own land type. Ground heights are what is compared, so a ramp counts as a descent exactly as a cliff edge does, and a step between cells of equal height takes neither this multiplier nor [`WheeledUphill`](/keys/wheeleduphill/).
+`WheeledDownhill` scales a vehicle's speed on a descent. As a vehicle starts a step into a cell whose ground is lower than the ground under it, the speed that cell's [terrain](/systems/movement-and-terrain/#the-terrain-table) allows is multiplied by this value. At `0.5`, every descent is made at half the speed the terrain allows. A step between cells at the same height uses neither this value nor [`WheeledUphill`](/keys/wheeleduphill/).
 
-The name is narrower than the rule. Only `SpeedType=Track` is sorted off to [`TrackedDownhill`](/keys/trackeddownhill/); every other SpeedType a vehicle can carry — `Wheel`, `Hover`, `Float`, `Amphibious`, `Foot`, `Creep`, `Winged` — descends on this value. Infantry and aircraft take neither pair, and neither does a vehicle whose [`Locomotor`](/keys/locomotor/) hovers or tunnels rather than driving.
+```ini title="rules.ini"
+[General]
+WheeledDownhill=0.5
+```
 
-:::caution[The multiplier is applied after the terrain cost is capped]
-The terrain cost is clamped to full speed first and this value is applied afterwards, so a figure above `1` — as the stock `1.2` is — carries a vehicle downhill faster than it moves on the flat. A product of exactly zero is then replaced with half speed, so `WheeledDownhill=0` halves a descent rather than forbidding one.
+Despite its name, the value applies to every vehicle whose [`SpeedType`](/keys/speedtype/) is not `Track`. Tracked vehicles use [`TrackedDownhill`](/keys/trackeddownhill/) instead. Only the drive [`Locomotor`](/keys/locomotor/) applies either value, so infantry, aircraft and vehicles with another locomotor, such as hover or tunnel, descend at unmodified speed.
+
+The terrain speed is capped at full speed before this value applies, and the final speed is capped at full speed again. A value above `1` therefore speeds up a descent only when the vehicle would otherwise move below full speed: across slower terrain, or when damage has cut its speed to three quarters. It never raises the speed beyond full speed.
+
+Only the speed of the step changes. The route search does not read this value, so a fast descent does not draw a vehicle toward downhill routes. [Why it is slower than its Speed says](/systems/movement-and-terrain/#why-it-is-slower-than-its-speed-says) gives the other factors in a vehicle's speed.
+
+:::caution[Keep WheeledDownhill above 0]
+A descent whose speed works out to exactly zero is given half speed instead, before the damage penalty, so `WheeledDownhill=0` does not forbid descending. A negative value gives the step a target speed of zero. The vehicle stops as it starts the step, unless it is already close to the end of its move.
 :::

@@ -82,9 +82,16 @@ int const PacketChars = 4;
 **	The packet type is used to construct and disect the Base64 data blocks. The data
 **	consists of three source data bytes mapped onto four 6 bit Base64 code elements.
 */
+// macOS headers define BIG_ENDIAN on every host, so the test reads the compiler's byte order.
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+#define BASE64_BIG_ENDIAN 1
+#else
+#define BASE64_BIG_ENDIAN 0
+#endif
+
 typedef union {
-		struct {
-#if OPENTS_BIG_ENDIAN
+	struct {
+#if BASE64_BIG_ENDIAN
 		unsigned char C1;
 		unsigned char C2;
 		unsigned char C3;
@@ -96,7 +103,7 @@ typedef union {
 		unsigned char pad;
 	} Char;
 	struct {
-#if OPENTS_BIG_ENDIAN
+#if BASE64_BIG_ENDIAN
 		unsigned O1:6;
 		unsigned O2:6;
 		unsigned O3:6;

@@ -1,7 +1,7 @@
 ---
 key: Wake
 summary: The ripple laid on the water by something moving across it, falling into it or sinking through it.
-see_also: [SplashList, IceBreakingWeight, Locomotor]
+see_also: [SplashList, IceBreakingWeight, Locomotor, Sinks, Underwater]
 when_omitted:
   kind: value
   value: none
@@ -12,14 +12,16 @@ when_omitted:
 Wake=MYWAKE ; an AnimType registered in [Animations]
 ```
 
-Three families of path create it, and only one of them checks that an animation was named first.
+The animation plays in four situations.
 
-**Movement.** An object under driven, hover or levitation locomotion that is moving over open water and is not riding a bridge lays one at its own position every tenth frame. All three of these read the setting through a guard, so a mod that leaves the key unset simply produces no trail.
+**Movement.** An object whose [`Locomotor`](/keys/locomotor/) is Drive, Hover or Levitate lays one at its position every tenth frame while it moves over open water and is not on a bridge. A vehicle whose type sets [`Underwater=yes`](/keys/underwater/) lays none. With the key unset, it leaves no trail.
 
-**Impacts.** [`SplashList`](/keys/splashlist/) covers which of the paths that make a splash lay a ripple down beside it and which do not.
+**Splashes.** Some of the splashes that [`SplashList`](/keys/splashlist/) plays also lay a wake beside them. That page lists which ones.
 
-**Ice giving way.** When a heavy vehicle breaks through ice, everything standing on the break cell and the cells beside it gets one: a vehicle that is not amphibious is stunned and starts to sink under it, and an aircraft or infantryman is deleted and leaves it behind.
+**Ice giving way.** When ice breaks open into water, each object lost with it gets one. A vehicle starts to sink unless its [movement zone](/reference/enums/movement-zone/) is `Amphibious`, `AmphibiousCrusher`, `AmphibiousDestroyer`, `Water` or `WaterBeach`, and an infantryman or aircraft is removed. A vehicle in one of those zones stays up and gets none. [`IceBreakingWeight`](/keys/icebreakingweight/) and [`Fire`](/keys/fire/) cover what breaks ice.
 
-:::danger[An unset animation crashes the game when a splash lays a ripple or ice gives way]
-Only the three movement paths check the setting before using it. The impact and ice paths create the animation outright, so with the key unset the game crashes the first time one of the splashes that lays a ripple happens, or the first time ice gives way under a heavy vehicle.
+**Sinking ships.** A vehicle that [sinks after being destroyed on water](/keys/sinks/) lays one every fourth game frame until it is removed, at the water's surface and up to 170 leptons from it along each map axis. With the key unset, it lays none.
+
+:::danger[Set Wake in any mod with water or breakable ice]
+Only the movement trail and a sinking ship check that the key is set. With `Wake` unset, the game crashes the first time a splash or breaking ice lays one.
 :::

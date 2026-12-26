@@ -310,68 +310,6 @@ static NSString * Ask_For_Data_Directory(void)
 
 #pragma mark - Handing over to the engine
 
-/*
- * Whether the game opens in a window rather than filling the screen.
- *
- * The engine takes -W for a window; there is no switch for the other direction,
- * because full screen is a setting (Fullscreen in SUN.INI) rather than a mode the
- * command line sets. So the two are kept in agreement here: the switch asks for a
- * window explicitly, and asking for full screen instead means writing the setting
- * and leaving the switch off, rather than passing a switch that would be ignored.
- *
- * A bundle is a windowed application by nature -- launched from the Finder, with a
- * Dock tile -- and on macOS the borderless full screen the game asks for drops the
- * player into a separate Space they have to swipe back out of, so the window is
- * the better default.
- *
- * OPENTS_FULLSCREEN=1 is how the other one is asked for without editing the
- * bundle. It rewrites the player's own Fullscreen setting, so it is deliberately
- * not the default: a first run is a window unless asked otherwise.
- */
-static BOOL Prefers_Windowed(void)
-{
-	NSString * const requested = [[[NSProcessInfo processInfo] environment]
-								  objectForKey:@"OPENTS_FULLSCREEN"];
-
-	return(![requested isEqualToString:@"1"]);
-}
-
-
-/*
- * Turns full screen on in the settings the engine is about to read, which is the
- * only place it takes that setting from. Best effort: if the line cannot be
- * written the engine simply comes up windowed, which is the safer of the two.
- */
-static void Request_Fullscreen(NSString * user_directory)
-{
-	NSString * const settings = [user_directory stringByAppendingPathComponent:@"SUN.INI"];
-	NSString * contents = [NSString stringWithContentsOfFile:settings
-													encoding:NSUTF8StringEncoding
-													   error:NULL];
-
-	if (contents == nil) {
-		return;
-	}
-
-	NSString * const rewritten = [contents stringByReplacingOccurrencesOfString:@"Fullscreen=yes"
-																  withString:@"Fullscreen=no"];
-
-	if ([rewritten isEqualToString:contents]) {
-		// Already windowed, or the key is written some other way. Say so plainly
-		// rather than appending a second Fullscreen= the parser would resolve
-		// unpredictably.
-		NSLog(@"[OpenTS] OPENTS_FULLSCREEN=1 was asked for, but %@ does not say Fullscreen=yes. "
-			  "Set it in the game's own options and it will persist.", settings.lastPathComponent);
-		return;
-	}
-
-	[rewritten writeToFile:settings
-				atomically:YES
-				  encoding:NSUTF8StringEncoding
-					 error:NULL];
-}
-
-
 static void Hand_Over(NSString * data_directory)
 {
 	NSString * const user_directory = User_Directory();
@@ -391,29 +329,16 @@ static void Hand_Over(NSString * data_directory)
 		exit(1);
 	}
 
-	/*
-	 * Logs go to the user directory. Left to itself the engine puts them beside its
-	 * own executable, which inside a bundle is a directory the signature covers.
-	 */
-	setenv("OPENTS_DEBUG_DIR",
-		   [user_directory stringByAppendingPathComponent:@"Debug"].UTF8String, 1);
-
 	// The engine's parser wants each switch as one "-SWITCH=value" token, and
 	// takes the value as the rest of that token, so a plain path is passed as is.
 	NSString * const datadir_switch = [NSString stringWithFormat:@"-DATADIR=%@", data_directory];
 	NSString * const userdir_switch = [NSString stringWithFormat:@"-USERDIR=%@", user_directory];
 
-	if (!Prefers_Windowed()) {
-		Request_Fullscreen(user_directory);
-	}
-
-	// -W last, so it is the switch that decides. It is only there when a window
-	// was actually asked for; full screen is the engine's own default.
+	// Full screen or a window follows the Fullscreen setting in SUN.INI.
 	char * const child_argv[] = {
 		strdup(engine.UTF8String),
 		strdup(datadir_switch.UTF8String),
 		strdup(userdir_switch.UTF8String),
-		(Prefers_Windowed() ? strdup("-W") : NULL),
 		NULL,
 	};
 

@@ -1,12 +1,14 @@
 ---
 key: UnitReload
-summary: Makes the building rearm the object docked with it, one ammunition point at a time.
+summary: Allows a building to rearm docked aircraft for free.
 see_also: ["system:repair"]
 when_omitted:
   kind: value
   value: "no"
 ---
 
-A docked client gains one point of [`Ammo`](/keys/ammo/) per [`ReloadRate`](/keys/reloadrate/) interval, 45 frames at the default, until its magazine is full. Nothing is repaired and nothing is charged. A helipad rearms the aircraft that land on it only if it carries this flag as well.
+Set `UnitReload=yes` on a helipad to rearm aircraft that land there. Each [`ReloadRate`](/keys/reloadrate/) interval, the building tries to restore one shot. [An aircraft with a target](/systems/repair/#unitreload-is-a-different-service) can stop gaining ammunition before it is full.
 
-The branch is separate from [`UnitRepair`](/keys/unitrepair/) and a building runs only [the first service branch its flags match](/systems/repair/#unitreload-is-a-different-service), so a type carrying both repairs and never rearms. A second aircraft asking to dock is not simply refused, though: a parked aircraft whose magazine is already full is sent to a nearby cell to make room for it.
+[`UnitRepair=yes`](/keys/unitrepair/) takes precedence over `UnitReload=yes`. A service depot can still [refill a vehicle's ammunition](/systems/repair/#what-a-depot-does-for-free) in one step if the vehicle has `ManualReload=yes`.
+
+When another aircraft asks to dock, a fully armed aircraft parked on the pad moves to a nearby cell to make room. If the parked aircraft still needs ammunition, the building refuses the newcomer.

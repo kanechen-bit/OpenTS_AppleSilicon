@@ -7,7 +7,6 @@
  * See LICENSE.md for applicable additional terms and warranty disclaimers.
  ******************************************************************************/
 
-#define INCLUDE_COM
 #include "always.h"
 
 #include "blight.h"
@@ -20,6 +19,7 @@
 #include "_tactica.h"
 #include "building.h"
 #include "cell.h"
+#include "detmath.h"
 #include "globals.h"
 #include "house.h"
 #include "inline.h"
@@ -124,7 +124,7 @@ void BuildingLightClass::Draw_It(Point2D const & point, Rect const & cliprect) c
 	int detection = Detection_Radius();
 
 	if (distance >= detection) {
-		double angle = std::asin((double)detection / (double)distance);
+		double angle = DetMath::asin((double)detection / (double)distance);
 
 		Matrix3D mat;
 		mat.Make_Identity();
@@ -280,17 +280,9 @@ void BuildingLightClass::AI(void)
 }
 
 
-/// <summary>
-/// Fetches the class identifier of this object.
-/// This routine is used by the save game code so that an object of the right kind can
-/// be created when the game is loaded back in.
-/// </summary>
-/// <returns>Returns with S_OK, or E_POINTER if no destination was supplied.</returns>
-HRESULT STDMETHODCALLTYPE BuildingLightClass::GetClassID(CLSID * retval)
+ClassID BuildingLightClass::Class_ID(void) const
 {
-	if (retval == NULL) return(E_POINTER);
-	*retval = CLSID_BuildingLightClass;
-	return(S_OK);
+	return(ClassID_BuildingLightClass);
 }
 
 

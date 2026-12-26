@@ -5,7 +5,7 @@
 #if !defined(OPENTS_EXPERIMENTAL_NONWIN32)
 #error "code/port/shim/float.h may only be included under OPENTS_EXPERIMENTAL_NONWIN32"
 #endif
-#include <cfloat>
+#include_next <float.h>
 
 #ifndef _MCW_PC
 #define _MCW_PC    0x00030000

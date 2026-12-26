@@ -15,6 +15,7 @@
 #include "_rules.h"
 #include "anim.h"
 #include "cell.h"
+#include "detmath.h"
 #include "foot.h"
 #include "inline.h"
 #include "mouse.h"
@@ -77,9 +78,9 @@ LevitateLocomotionClass::LevitateLocomotionClass(void) :
 /// </summary>
 /// <param name="pointer">Pointer to the object this locomotor will drive.</param>
 /// <returns>Returns with the result of the attach operation.</returns>
-HRESULT LevitateLocomotionClass::Link_To_Object(void *pointer)
+void LevitateLocomotionClass::Link_To_Object(void *pointer)
 {
-	return(BASECLASS::Link_To_Object(pointer));
+	BASECLASS::Link_To_Object(pointer);
 }
 
 
@@ -120,7 +121,7 @@ void LevitateLocomotionClass::Hover_AI(void)
 		bob_scale = 1.1;
 	}
 
-	double bob = std::sinf((double)((Frame + 2 * id) % (int)(bob_scale * Rule->HoverBob * TICKS_PER_MINUTE)) * DEG_TO_RAD(360) / (bob_scale * Rule->HoverBob * TICKS_PER_MINUTE));
+	double bob = DetMath::sinf((double)((Frame + 2 * id) % (int)(bob_scale * Rule->HoverBob * TICKS_PER_MINUTE)) * DEG_TO_RAD(360) / (bob_scale * Rule->HoverBob * TICKS_PER_MINUTE));
 	int final_height = (int)(bob + bob + (double)height);
 	if (final_height < 0) {
 		Dampen = 0;
@@ -377,8 +378,8 @@ void LevitateLocomotionClass::Process_Recentering(void)
 		}
 
 		double angle = dir.As_Radian();
-		double sine = std::sinf(angle);
-		double cosine = std::cosf(angle);
+		double sine = DetMath::sinf(angle);
+		double cosine = DetMath::cosf(angle);
 
 		AccelerationsRemaining = 0;
 		MoveRate = 0;
@@ -457,8 +458,8 @@ void LevitateLocomotionClass::Accelerate(double & angle)
 
 	AccelerationsRemaining = GlobalControls.AccelerationDuration;
 
-	double sine = std::sinf(angle);
-	double cosine = std::cosf(angle);
+	double sine = DetMath::sinf(angle);
+	double cosine = DetMath::cosf(angle);
 
 	AccelerationX = +(GlobalControls.Acceleration * cosine);
 	AccelerationY = -(GlobalControls.Acceleration * sine);
@@ -519,8 +520,8 @@ void LevitateLocomotionClass::Drift_Towards(Coord const & coord)
 void LevitateLocomotionClass::Drift(DirType const & dir)
 {
 	double angle = dir.As_Radian();
-	double sine = std::sinf(angle);
-	double cosine = std::cosf(angle);
+	double sine = DetMath::sinf(angle);
+	double cosine = DetMath::cosf(angle);
 
 	AccelerationsRemaining = 0;
 	MoveRate = 0;
@@ -825,13 +826,13 @@ bool LevitateLocomotionClass::Needs_New_Target(void)
 /// the vertical hover (Hover_AI).
 /// </summary>
 /// <returns>True while the unit is still moving.</returns>
-boolean LevitateLocomotionClass::Process(void)
+bool LevitateLocomotionClass::Process(void)
 {
 	State_AI();
 
 	Move_AI();
 	if (Is_Moving_Now() && (Frame % 10) == 0) {
-		if (!LinkedTo->IsOnBridge && LinkedTo->Get_Cell_Ptr()->Land_Type() == LAND_WATER && Rule->Wake != NULL) {
+		if (!LinkedTo->IsOnBridge && !LinkedTo->TClass->IsUnderwater && LinkedTo->Get_Cell_Ptr()->Land_Type() == LAND_WATER && Rule->Wake != NULL) {
 			new AnimClass(Rule->Wake, LinkedTo->PositionCoord);
 		}
 
@@ -846,7 +847,7 @@ boolean LevitateLocomotionClass::Process(void)
 /// Reports whether the locomotor is in any state other than STATE_IDLE.
 /// </summary>
 /// <returns>True while moving.</returns>
-boolean LevitateLocomotionClass::Is_Moving(void)
+bool LevitateLocomotionClass::Is_Moving(void)
 {
 	return(State != STATE_IDLE);
 }
@@ -856,7 +857,7 @@ boolean LevitateLocomotionClass::Is_Moving(void)
 /// Reports whether the locomotor is in any state other than STATE_IDLE (identical to Is_Moving).
 /// </summary>
 /// <returns>True while moving.</returns>
-boolean LevitateLocomotionClass::Is_Moving_Now(void)
+bool LevitateLocomotionClass::Is_Moving_Now(void)
 {
 	return(State != STATE_IDLE);
 }
@@ -892,18 +893,9 @@ void LevitateLocomotionClass::Stop(void)
 }
 
 
-/// <summary>
-/// Fetches the class identifier of this locomotor.
-/// The persistence system uses this identifier to create a locomotor of the right kind
-/// when the object it drives is loaded back in.
-/// </summary>
-/// <param name="retval">Pointer to the identifier to fill in.</param>
-/// <returns>Returns with S_OK, or E_POINTER if no destination was supplied.</returns>
-HRESULT LevitateLocomotionClass::GetClassID(CLSID * retval)
+ClassID LevitateLocomotionClass::Class_ID(void) const
 {
-	if (retval == NULL) return(E_POINTER);
-	*retval = CLSID_LevitateLocomotion;
-	return(S_OK);
+	return(ClassID_LevitateLocomotion);
 }
 
 

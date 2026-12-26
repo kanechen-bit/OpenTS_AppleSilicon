@@ -3,16 +3,17 @@ key: ScrapMetal
 summary: Whether wrecks leave the scrap animations their types name instead of their ordinary ones.
 see_also: [ScrapExplosion, Explosion, "system:destruction-and-debris"]
 when_omitted:
-  kind: unchanged
-  note: The scenario's special options are set up once when the game starts and are not reset between missions, so a campaign mission that omits the key keeps whatever the previously played mission established. Only the first mission of a session finds the initial value, no.
+  kind: value
+  value: "no"
+  note: A campaign mission that omits the key plays with scrap wreckage off.
 ---
 
-With the switch on, a destroyed object leaves the animations its type gives [`ScrapExplosion`](/keys/scrapexplosion/) rather than the ones it gives [`Explosion`](/keys/explosion/). A type that names no scrap animations is unaffected and explodes as it always does, so the switch can be thrown against a ruleset that has only converted part of its arsenal.
+With scrap wreckage on, wherever a destroyed vehicle, aircraft or structure would play an animation from its type's [`Explosion`](/keys/explosion/) list, it plays one from its [`ScrapExplosion`](/keys/scrapexplosion/) list instead. A type with no `ScrapExplosion` animations keeps its `Explosion` animations, so a ruleset can give scrap animations to only some of its types.
 
-The switch reaches every kind of game, campaigns included, rather than being confined to a match against other players, and a saved game restores the one it was made under.
+Where the setting comes from depends on the kind of game:
 
-Because the animations are drawn with the shared random number generator, every machine in a match has to agree on this switch. A launch file settles it for all of them; a machine that disagrees will not stay in step.
+- In a skirmish or a game against other machines, the [launch file's `ScrapMetal` option](/formats/spawn-ini/#the-options-every-house-plays-under) decides it, and scrap wreckage is off in a game started without one. The map's `ScrapMetal` entry is ignored.
+- In a campaign mission, the map's `ScrapMetal` entry in `[SpecialFlags]` decides it. A [campaign mission started from a launch file](/formats/spawn-ini/#a-campaign-mission) does not take the option from the file.
+- A saved game keeps the setting it was saved with.
 
-:::caution[The entry is read in campaigns only]
-The `[SpecialFlags]` block is read from the map only in a single-player mission or with the map debugger active, and every other game type replaces the scenario's whole set of flags with the one the lobby settled on once the map has been read. Outside a campaign, scrap wreckage follows the launch file's own option.
-:::
+The wreck animation is picked with the random numbers every machine in a match shares, so every machine in a game against other machines must use the same `ScrapMetal` option. A machine whose launch file disagrees goes out of step with the others.

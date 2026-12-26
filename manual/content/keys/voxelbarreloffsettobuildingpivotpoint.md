@@ -3,25 +3,35 @@ key: VoxelBarrelOffsetToBuildingPivotPoint
 summary: Where a building's voxel barrel assembly is mounted on the structure.
 see_also: ["BarrelAnimIsVoxel", "VoxelBarrelOffsetToRotatePivotPoint", "VoxelBarrelOffsetToPitchPivotPoint", "VoxelBarrelOffsetToBarrelEnd", "VoxelBarrelScale"]
 when_omitted:
-  kind: context-dependent
-  note: No value is established. A BuildingType whose rules never assign the key keeps whatever the memory it was allocated from held.
+  kind: value
+  value: "0,0,0"
 ---
 
-Three whole numbers, `X,Y,Z`. A [`BarrelAnimIsVoxel=yes`](/keys/barrelanimisvoxel/) building places its barrel with four moves in order: out from the building by this offset, a turn to the building's facing, out by [`VoxelBarrelOffsetToRotatePivotPoint`](/keys/voxelbarreloffsettorotatepivotpoint/), an elevation to the barrel's pitch, and out by [`VoxelBarrelOffsetToPitchPivotPoint`](/keys/voxelbarreloffsettopitchpivotpoint/), with the model itself hanging off the end of that.
+Three whole numbers, `X,Y,Z`, that move the whole barrel assembly of a [`BarrelAnimIsVoxel=yes`](/keys/barrelanimisvoxel/) building away from its turret position. The turret position is the point the building is drawn at, moved by [`TurretAnimX`](/keys/turretanimx/) and [`TurretAnimY`](/keys/turretanimy/). At `0,0,0` the assembly sits on the turret position.
 
-This one is applied before the turn, so it holds still while the gun swings and its axes are the map's rather than the gun's: `X` runs toward the lower right of the screen, `Y` toward the upper right, and `Z` upward. It is the offset that seats the whole assembly on the structure.
+The building places its barrel in five steps, in this order:
+
+1. Move by `VoxelBarrelOffsetToBuildingPivotPoint`.
+2. Turn to the gun's current facing.
+3. Move by [`VoxelBarrelOffsetToRotatePivotPoint`](/keys/voxelbarreloffsettorotatepivotpoint/).
+4. Tilt to the barrel's current pitch.
+5. Move by [`VoxelBarrelOffsetToPitchPivotPoint`](/keys/voxelbarreloffsettopitchpivotpoint/).
+
+The barrel model is drawn at the point these steps reach, at the size [`VoxelBarrelScale`](/keys/voxelbarrelscale/) sets.
+
+This offset comes before the turn, so it stays put while the gun turns, and its axes are the map's. `X` runs toward the lower right of the screen, `Y` toward the upper right, and `Z` up.
 
 ```ini title="rules.ini"
 [MYARTILLERY] ; a BuildingType registered in [BuildingTypes]
 BarrelAnimIsVoxel=yes
-VoxelBarrelOffsetToBuildingPivotPoint=4,2,3 ; the mount, drawn an eighth of a cell out
+VoxelBarrelOffsetToBuildingPivotPoint=4,2,3 ; measured from the TurretAnimX and TurretAnimY point
 VoxelBarrelOffsetToRotatePivotPoint=2,0,0
 VoxelBarrelOffsetToPitchPivotPoint=15,0,-8
 VoxelBarrelOffsetToBarrelEnd=350,75,0
 ```
 
-The three pivot offsets are read at two scales. Drawing takes them as model units, of which there are 32 to a cell, while the firing point takes the same numbers as leptons, of which there are 256 — so this offset moves the drawn barrel eight times as far as it moves the shot.
+The barrel model is drawn with the three pivot offsets in voxel model units, but shots start from a point that uses the same numbers as leptons, 256 to a cell. A pivot offset therefore moves the drawn barrel farther than it moves the shots. [`VoxelBarrelOffsetToBarrelEnd`](/keys/voxelbarreloffsettobarrelend/) moves only the shots, so it is in leptons alone.
 
-:::danger[Every voxel barrel must set all four offsets]
-The four pivot offsets have no starting value of their own: a BuildingType whose rules never assign one keeps whatever the memory it was allocated from held. A `BarrelAnimIsVoxel=yes` building that leaves one out draws its barrel, and creates its shells, at a point nothing in the files chose, and not necessarily the same point from one run to the next. A value written with fewer than three numbers leaves the components it did not supply in the same indeterminate state, this time from the parser's own scratch space.
-:::
+When the building's art entry sets [`PrimaryFirePixelOffset`](/keys/primaryfirepixeloffset/), shots start from that offset, and the barrel offsets do not move them. A building that also sets [`TurretAnimIsVoxel=yes`](/keys/turretanimisvoxel/) draws its barrel without these offsets, as [`BarrelAnimIsVoxel`](/keys/barrelanimisvoxel/) explains.
+
+A value that does not begin with three whole numbers separated by commas, such as `4,2` or `4.5,2,3`, is ignored. The building keeps the offset it had before that line was read. Text after the third number is dropped, so `4,2,3,9` reads as `4,2,3`.

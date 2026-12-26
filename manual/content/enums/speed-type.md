@@ -16,9 +16,10 @@ values:
   - { constant: SPEED_WINGED, value: 4, input: "Winged", meaning: "Aircraft movement." }
   - { constant: SPEED_FLOAT, value: 5, input: "Float", meaning: "Watercraft movement." }
   - { constant: SPEED_AMPHIBIOUS, value: 6, input: "Amphibious", meaning: "Amphibious movement." }
-  - { constant: SPEED_CREEP, value: 7, input: "Creep", meaning: "Slow creeping movement." }
+  - { constant: SPEED_CREEP, value: 7, input: "Creep", meaning: "Creeping movement." }
+  - { constant: SPEED_FLOAT_BEACH, value: 8, input: "FloatBeach", meaning: "Watercraft movement for a type that may also land on beaches." }
 ---
 
-A SpeedType selects the column of the terrain movement table that a type is costed against. Each entry of that table is a fractional speed multiplier for one land type and one speed type, where `1.0` is full speed and `0` marks the cell impassable rather than slow. One rules.ini section per [land type](/reference/enums/land-type/) supplies the table — `[Clear]`, `[Road]`, `[Water]`, and so on — each holding one entry named for a token below, plus [`Buildable`](/keys/buildable/). A value above `1.0` is clamped down as it is read.
+A speed type picks the column of the [terrain table](/systems/movement-and-terrain/#the-terrain-table) that an object reads. The table is one `rules.ini` section per [land type](/reference/enums/land-type/), such as `[Clear]`, `[Road]` or `[Water]`. Each section holds one entry per speed type, named by the tokens below, beside its [`Buildable`](/keys/buildable/) setting. The terrain table section explains what each entry does.
 
-A SpeedType does not choose the locomotion physics — [`Locomotor`](/keys/locomotor/) is a separate assignment on the same type — though tracked types take the tracked uphill and downhill multipliers where wheeled types take the wheeled ones. Only a UnitType accepts a [`SpeedType`](/keys/speedtype/) entry; infantry and aircraft take theirs from the engine, and a building's follows its [`WaterBound`](/keys/waterbound/) setting.
+Only a vehicle's section accepts [`SpeedType=`](/keys/speedtype/). Every infantry type uses `Foot` and every aircraft type uses `Winged`. A structure uses `Float` when it sets [`WaterBound=yes`](/keys/waterbound/#scope-buildingtype) and has no speed type otherwise. The speed type does not choose how the object moves; [`Locomotor`](/keys/locomotor/) sets that separately.

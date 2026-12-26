@@ -4,12 +4,16 @@ scope: multiplayer-settings
 label: Preferred multiplayer side
 see_also: ["Handle", "Color"]
 when_omitted:
-  kind: unchanged
-  note: The side already chosen this run, which is the first house in the rules when the game starts.
+  kind: context-dependent
+  note: The first house in the rules until a side has been chosen this run; the already-chosen side afterwards.
 ---
 
-The value is a house identifier, matched without regard to letter case against both the section names and the display names of the loaded houses. What gets stored is that house's position in the list, and the LAN and skirmish dialogs preselect the entry of their side box carrying that country; the box offers only the houses marked as multiplayable, and each entry carries its country, so the country chosen is the one played whatever position it holds in the rules.
+The value is the country the player last chose for LAN and skirmish games. The game reads it when the player enters the multiplayer menu, and writes the current choice back when the player joins or starts a LAN game or leaves the LAN or skirmish dialog.
 
-:::caution[An unknown house name is invented rather than rejected]
-A name that matches no loaded house creates a house under that name and stores its position, which no entry of the multiplayable list carries. Both side boxes then open on their first entry. The invented house stays in the list for the rest of the run.
+The value names a country by its section name or its display name, in any letter case. A number is a name too: `Side=2` looks for a country called `2`, not for the second country. The names `Spawn1` to `Spawn8` and `<Player @ A>` to `<Player @ H>` are ignored, and the previous choice stays.
+
+The LAN and skirmish dialogs preselect this country in their side box. The box lists only [`Multiplay=yes`](/keys/multiplay/) countries, by name, so the choice follows the country wherever it sits in the rules.
+
+:::caution[Name a country the side box lists]
+Set `Side=` to a `Multiplay=yes` country. A name that matches no country, or a country the box does not list, leaves both side boxes on their first entry. Skirmish then uses that first entry once the player leaves the dialog. A LAN game keeps the unlisted value as the player's country until the player picks a side in the box.
 :::

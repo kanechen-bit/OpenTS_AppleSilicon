@@ -51,12 +51,12 @@
 #include "_palette.h"
 #include "_surface.h"
 #include "_timer.h"
+#include "audio/audioengine.h"
 #include "conquer.h"
 #include "convert.h"
 #include "data.h"
 #include "dbgprint.h"
 #include "draw.h"
-#include "audio/audioengine.h"
 #include "dsurface.h"
 #include "goptions.h"
 #include "houstype.h"
@@ -72,10 +72,11 @@
 #include "surface.h"
 #include "theme.h"
 #include "utf8.h"
-#include "windlg.h"
 #include "winstub.h"
 
 #include <algorithm>
+#include <chrono>
+#include <thread>
 
 
 #define SIZEGBAR			140
@@ -125,10 +126,6 @@ void ScoreClass::Presentation(void)
 	CCFileClass file;
 	struct Fame hallfame[NUMFAMENAMES];
 
-	while (WS_Destroy_Dialog(NULL, NULL)) {
-		;
-	}
-
 	XPos = (HiddenSurface->Get_Width() - 640) / 2;
 	YPos = (HiddenSurface->Get_Height() - 400) / 2;
 
@@ -146,16 +143,18 @@ void ScoreClass::Presentation(void)
 	 * The score-screen palette is stored in 6-bit VGA gun values. Scale every
 	 * component up to 8-bit (value * 4) as it is copied into the game palette.
 	 */
-	for (i = 0; i < 256; i++) {
-		CCPalette[i] = RGBClass(
-			((unsigned char *)*fontpal)[i*3]<<2,
-			((unsigned char *)*fontpal)[i*3+1]<<2,
-			((unsigned char *)*fontpal)[i*3+2]<<2);
+	if (fontpal != NULL) {
+		for (i = 0; i < 256; i++) {
+			CCPalette[i] = RGBClass(
+				((unsigned char *)*fontpal)[i*3]<<2,
+				((unsigned char *)*fontpal)[i*3+1]<<2,
+				((unsigned char *)*fontpal)[i*3+2]<<2);
+		}
+
+		Color = DSurface::Build_Hicolor_Pixel((*fontpal)[68].Get_Red()<<2, (*fontpal)[68].Get_Green()<<2, (*fontpal)[68].Get_Blue()<<2);
+
+		delete fontpal;
 	}
-
-	Color = DSurface::Build_Hicolor_Pixel((*fontpal)[68].Get_Red()<<2, (*fontpal)[68].Get_Green()<<2, (*fontpal)[68].Get_Blue()<<2);
-
-	delete fontpal;
 
 	ConvertClass *drawer = new ConvertClass(CCPalette, CCPalette, *VisibleSurface);
 	SurfacePtr = new DSurface(HiddenSurface->Get_Width(), HiddenSurface->Get_Height());
@@ -1058,7 +1057,7 @@ void ScoreClass::Call_Back_Delay(int time)
 				cd.Start();
 			}
 
-			Sleep(0);
+			std::this_thread::yield();
 
 		} while (cd > 0);
 
@@ -1119,7 +1118,7 @@ void ScoreClass::Timing(void)
 	}
 
 	while (!GameInFocus) {
-		Sleep(500);
+		std::this_thread::sleep_for(std::chrono::milliseconds(500));
 		Windows_Message_Handler();
 	}
 
@@ -1301,6 +1300,9 @@ int ScoreFontClass::Char_Width(char32_t code)
 	if (code == 32) {
 		return(8);
 	}
+	if (ShapePtr == NULL) {
+		return(0);
+	}
 
 	int frame = Glyph_Frame(code);
 	return(ShapePtr->Get_Rect(frame + 2).Width);
@@ -1316,7 +1318,7 @@ int ScoreFontClass::Char_Width(char32_t code)
 /// <param name="play_sound">Should a typing sound be played along with the character?</param>
 void ScoreFontClass::Print_Char(Surface *surf, char32_t code, int x, int y, int v, bool play_sound)
 {
-	if (code != 32) {
+	if (code != 32 && ShapePtr != NULL) {
 		int frame = Glyph_Frame(code);
 
 		if (play_sound == true && v == 0) {
@@ -1340,7 +1342,7 @@ void ScoreFontClass::Print_String(Surface *surf, const char * string, int x, int
 {
 	while (*string != '\0') {
 		char32_t code = UTF8::Decode(string);
-		if (code != 32) {
+		if (code != 32 && ShapePtr != NULL) {
 			int frame = Glyph_Frame(code);
 
 			Draw_Shape(*surf, *Drawer, ShapePtr, frame + brightness_frame, Point2D(x - ShapePtr->Get_Rect(frame + 2).X, y), surf->Get_Rect(), SHAPE_WIN_REL);

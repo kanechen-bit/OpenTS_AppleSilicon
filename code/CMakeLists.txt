@@ -1,18 +1,6 @@
 # Limit the generated solution to supported configurations.
 set(CMAKE_CONFIGURATION_TYPES Debug Release CACHE STRING "" FORCE)
 
-# OpenTS currently supports 32-bit (x86) builds only.
-if(NOT OPENTS_EXPERIMENTAL_NONWIN32)
-    if(NOT CMAKE_SIZEOF_VOID_P EQUAL 4)
-        message(FATAL_ERROR "OpenTS must be built as 32-bit x86. Reconfigure with -A Win32.")
-    endif()
-else()
-    message(WARNING
-        "Configuring an unsupported target. The engine assumes a 4-byte pointer and a "
-        "Win32 platform layer; expect a large number of errors, and expect some of them "
-        "to be silent at compile time. This configuration is for measuring, not playing.")
-endif()
-
 #
 # ---------------------------------------------------------
 # Directories that build as their own project
@@ -56,6 +44,11 @@ foreach(f ${OPENTS_RAW})
     endif()
 endforeach()
 
+# The Win32 shim in port/ builds only for the experimental macOS target.
+if(NOT OPENTS_EXPERIMENTAL_NONWIN32)
+    list(FILTER OPENTS_SRC EXCLUDE REGEX "^${CMAKE_CURRENT_SOURCE_DIR}/port/")
+endif()
+
 #
 # ---------------------------------------------------------
 # Create actual OpenTS executable (Win32)
@@ -87,8 +80,9 @@ set_target_properties(OpenTS PROPERTIES
 )
 
 set_target_properties(OpenTS PROPERTIES
-    VS_DEBUGGER_COMMAND "${TS_RUN_DIR}/$<TARGET_FILE_NAME:OpenTS>"
-    VS_DEBUGGER_WORKING_DIRECTORY "${TS_RUN_DIR}"
+    VS_DEBUGGER_COMMAND "$<TARGET_FILE:OpenTS>"
+    VS_DEBUGGER_WORKING_DIRECTORY "$<TARGET_FILE_DIR:OpenTS>"
+    VS_DEBUGGER_COMMAND_ARGUMENTS "-DATADIR=${OPENTS_GAME_DIR}"
 )
 
 #
@@ -153,6 +147,8 @@ else()
     set(OPENTS_PORT_COMPILE_OPTIONS
         $<$<COMPILE_LANGUAGE:CXX>:-fms-extensions>
         $<$<COMPILE_LANGUAGE:CXX>:-fdeclspec>
+        # Matches /fp:precise: a fused multiply-add rounds differently and desyncs a match with Windows.
+        -ffp-contract=off
         $<$<COMPILE_LANGUAGE:CXX>:-include${CMAKE_CURRENT_SOURCE_DIR}/port/port_early.h>
     )
 
@@ -222,51 +218,54 @@ target_include_directories(OpenTS PRIVATE
 # The generated build stamp has to exist before anything compiles.
 add_dependencies(OpenTS OpenTSBuildStamp)
 
-# Only the renderer's own translation unit sees bgfx, so its headers and the shaders it
-# embeds are put on that file rather than on the whole target.
-set(BGFX_ROOT "${CMAKE_SOURCE_DIR}/thirdparty/bgfx.cmake/bgfx")
-
-# bx ships per-platform compatibility headers, among them a <malloc.h> for the
-# platforms that do not have one. On Apple that directory has to be on the
-# include path for bx to find it -- and it has to stay off the path for
-# everything else, or it shadows the system headers for every other unit.
-set(BGFX_TU_INCLUDES
-    "${BGFX_ROOT}/include"
-    "${CMAKE_SOURCE_DIR}/thirdparty/bgfx.cmake/bx/include"
-    "${BGFX_ROOT}/examples/common/imgui"
+# bgfx's include paths and settings apply only to the two files that include it: the frame
+# renderer and the UI overlay renderer.
+set(OPENTS_BGFX_SOURCES
+    "${CMAKE_CURRENT_SOURCE_DIR}/bgfxbackend.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/ui/rml/rmlrender.cpp"
 )
-
-if(APPLE)
-    list(APPEND BGFX_TU_INCLUDES
-        "${CMAKE_SOURCE_DIR}/thirdparty/bgfx.cmake/bx/include/compat/osx"
-    )
-endif()
-
-set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/bgfxbackend.cpp" PROPERTIES
+set_source_files_properties(${OPENTS_BGFX_SOURCES} PROPERTIES
     INCLUDE_DIRECTORIES
-        "${BGFX_TU_INCLUDES}"
+        "${OPENTS_BGFX_DIR}/include;${OPENTS_BX_DIR}/include"
     COMPILE_DEFINITIONS
         "BX_CONFIG_DEBUG=$<IF:$<CONFIG:Debug>,1,$<BOOL:${BX_CONFIG_DEBUG}>>"
     COMPILE_OPTIONS "$<$<CXX_COMPILER_ID:MSVC>:/Zc:preprocessor>"
 )
 
+# bx supplies its own <malloc.h> for Apple, which would shadow the system header elsewhere.
+if(APPLE)
+    set_property(SOURCE ${OPENTS_BGFX_SOURCES} APPEND PROPERTY
+        INCLUDE_DIRECTORIES "${OPENTS_BX_DIR}/include/compat/osx"
+    )
+endif()
+
+# The frame quad's shaders come from the imgui example and the overlay's from the debug
+# draw example. The imgui example directory also holds an imgui.h that would shadow Dear
+# ImGui's, so only the file that needs those shaders gets that path.
+set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/bgfxbackend.cpp" APPEND PROPERTY
+    INCLUDE_DIRECTORIES "${OPENTS_BGFX_DIR}/examples/common/imgui"
+)
+set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/ui/rml/rmlrender.cpp" APPEND PROPERTY
+    INCLUDE_DIRECTORIES "${OPENTS_BGFX_DIR}/examples/common/debugdraw"
+)
+
 # bx rewrites __stdcall while its headers are being parsed by clang-cl.  Force the
-# compatibility header into the renderer translation unit as well as bx/bgfx so the
+# compatibility header into the renderer translation units as well as bx/bgfx so the
 # MSVC standard-library headers that follow still see the Win32 calling convention.
 if(OPENTS_EXPERIMENTAL_CLANG_CL AND CMAKE_SIZEOF_VOID_P EQUAL 4)
-    set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/bgfxbackend.cpp" APPEND PROPERTY
+    set_property(SOURCE ${OPENTS_BGFX_SOURCES} APPEND PROPERTY
         COMPILE_OPTIONS "/FI${CMAKE_SOURCE_DIR}/thirdparty/bx-clang-compat.h"
     )
 endif()
 
+# The texture loader decodes images with the stb_image header from bimg; no other file needs it.
+set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/ui/rml/rmltexture.cpp" APPEND PROPERTY
+    INCLUDE_DIRECTORIES "${OPENTS_BIMG_DIR}/3rdparty/stb"
+)
+
 message(STATUS "${PROJECT_NAME}: Adding compilier definitions...")
 target_compile_definitions(OpenTS PRIVATE
     NOMINMAX
-
-    # Compiles Blowfish into the binary instead of reaching it through the COM object in
-    # blowfish.dll. It decides the layout of BlowfishEngine, so every translation unit has
-    # to agree on it and it belongs on the compile line rather than in a header.
-    NO_BLOWFISH_DLL
 )
 
 # WIN32 and _WINDOWS are the supported target's own macros. Defining them anywhere else
@@ -299,7 +298,13 @@ target_link_libraries(OpenTS PRIVATE
     bgfx
     bx
     bimg
+    opents_miniz
     miniaudio
+    lzo
+    muslmath
+    RmlUi::Core
+    imgui
+    SDL3::SDL3-static
 )
 
 # Windows system libraries.
@@ -313,7 +318,7 @@ if(WIN32)
         winmm
         ws2_32
         kernel32 user32 gdi32 winspool comdlg32 advapi32 shell32
-        ole32 oleaut32 uuid odbc32 odbccp32
+        odbc32 odbccp32
     )
 endif()
 
@@ -334,6 +339,10 @@ if(APPLE)
     find_library(AUDIOTOOLBOX_LIBRARY AudioToolbox REQUIRED)
     find_library(COREFOUNDATION_LIBRARY CoreFoundation REQUIRED)
 
+    # dbgprint.cpp reads the macOS log location from a property list.
+    find_package(LibXml2 REQUIRED)
+    target_link_libraries(OpenTS PRIVATE LibXml2::LibXml2)
+
     target_link_libraries(OpenTS PRIVATE
         ${COCOA_LIBRARY} ${QUARTZCORE_LIBRARY} ${METAL_LIBRARY} ${IOKIT_LIBRARY}
         ${COREVIDEO_LIBRARY} ${COREMEDIA_LIBRARY} ${VIDEOTOOLBOX_LIBRARY}
@@ -341,44 +350,16 @@ if(APPLE)
     )
 endif()
 
-# Real Cocoa window backend for the non-Windows port. Kept in its own static
-# library so the single Objective-C++ translation unit is compiled WITHOUT the
-# engine tree's -fms-extensions / -fdeclspec flags, which would otherwise break
-# Objective-C parsing. It exposes a pure-C API (portwindow/port_window.h) that
-# the C++ shim calls; the message queue lives in port_msgqueue.cpp (plain C++).
-if(APPLE AND OPENTS_EXPERIMENTAL_NONWIN32)
-    enable_language(OBJCXX)
-
-    add_library(opents_portwindow STATIC "${CMAKE_CURRENT_SOURCE_DIR}/port/portwindow/port_window.mm")
-    set_target_properties(opents_portwindow PROPERTIES
-        OSX_ARCHITECTURES "arm64"
-        CXX_STANDARD 20
-    )
-    # ARC is required for the __bridge_retained / __bridge_transfer ownership
-    # transfers between the Cocoa window and the C void* the engine keeps as HWND.
-    target_compile_options(opents_portwindow PRIVATE -fobjc-arc)
-    target_include_directories(opents_portwindow PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/port")
-
-    find_library(PW_COCOA Cocoa REQUIRED)
-    find_library(PW_QUARTZ QuartzCore REQUIRED)
-    find_library(PW_METAL Metal REQUIRED)
-    find_library(PW_COREGRAPHICS CoreGraphics REQUIRED)
-    find_library(PW_COREFOUNDATION CoreFoundation REQUIRED)
-    find_library(PW_APPSERVICES ApplicationServices REQUIRED)
-    target_link_libraries(opents_portwindow PRIVATE
-        ${PW_COCOA} ${PW_QUARTZ} ${PW_METAL} ${PW_COREGRAPHICS} ${PW_COREFOUNDATION} ${PW_APPSERVICES})
-
-    target_link_libraries(OpenTS PRIVATE opents_portwindow)
-endif()
 
 if(MSVC)
     target_link_options(OpenTS PRIVATE
         /SUBSYSTEM:WINDOWS
         /DEBUG
         /MAP
-        # Raises the user address space from 2GB to 4GB under 64-bit Windows. Pointers may
-        # then have the high bit set, so anything holding one in a signed integer must only
-        # round-trip the bits and never compare or scale them.
+        # Raises the user address space of a 32-bit process from 2GB to 4GB under 64-bit
+        # Windows. Pointers may then have the high bit set, so anything holding one in a
+        # signed integer must only round-trip the bits and never compare or scale them. A
+        # 64-bit image carries the flag already.
         /LARGEADDRESSAWARE
         # Declares the process per-monitor DPI aware, so a scaled desktop does not blur
         # the frame by stretching the whole window.
@@ -422,36 +403,12 @@ foreach(f ${OPENTS_SRC})
     endif()
 endforeach()
 
-# List of all interface filenames (headers + C stubs)
-set(INTERFACE_FILES
-    iblockci.h       iblockci_i.c
-    iblowfish.h      iblowfish_i.c
-    iflyctrl.h       iflyctrl_i.c
-    ilinkstm.h
-    iloco.h          iloco_i.c
-    ilocos.h         ilocos_i.c
-    ipiggy.h         ipiggy_i.c
-    isun.h           isun_i.c
+# The interface headers the locomotors are written against.
+source_group("Interface Files" FILES
+    "${CMAKE_CURRENT_SOURCE_DIR}/iflyctrl.h"
+    "${CMAKE_CURRENT_SOURCE_DIR}/iloco.h"
+    "${CMAKE_CURRENT_SOURCE_DIR}/ipiggy.h"
 )
-
-# Convert to full paths relative to source dir
-set(FULL_INTERFACE_FILES "")
-foreach(f IN LISTS INTERFACE_FILES)
-    list(APPEND FULL_INTERFACE_FILES "${CMAKE_CURRENT_SOURCE_DIR}/${f}")
-endforeach()
-
-# Add them to the "Interface Files" group and exclude *_i.c from build
-foreach(f IN LISTS FULL_INTERFACE_FILES)
-
-    # Put into VS filter
-    source_group("Interface Files" FILES "${f}")
-
-    # Exclude *_i.c from build, but DO NOT mark headers as header-only
-    if(f MATCHES "_i\\.c$")
-        set_source_files_properties("${f}" PROPERTIES HEADER_FILE_ONLY TRUE)
-    endif()
-
-endforeach()
 
 # General source files
 source_group("Source Files" REGULAR_EXPRESSION ".*\\.(c|cpp)$")
@@ -459,39 +416,17 @@ source_group("Header Files" REGULAR_EXPRESSION ".*\\.(h|hpp)$")
 
 #
 # ---------------------------------------------------------
-# Populate the local run directory
+# UI files
 # ---------------------------------------------------------
 #
-message(STATUS "${PROJECT_NAME}: Creating post-build commands...")
-add_custom_command(TARGET OpenTS POST_BUILD
-    COMMAND ${CMAKE_COMMAND} -E make_directory
-        "${TS_RUN_DIR}"
+# The game reads the ui directory from beside the executable. A separate target copies it
+# there, so an edited document reaches the output without a relink.
+add_custom_target(OpenTSUIFiles ALL
+    COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_SOURCE_DIR}/ui" "$<TARGET_FILE_DIR:OpenTS>/ui"
+    COMMENT "Copying the UI files beside the executable"
+    VERBATIM
 )
-
-add_custom_command(TARGET OpenTS POST_BUILD
-    COMMAND ${CMAKE_COMMAND} -E copy_if_different
-        "$<TARGET_FILE:OpenTS>"
-        "${TS_RUN_DIR}"
-)
-
-# Both of the files below are produced by the Visual Studio linker. TARGET_PDB_FILE
-# is an MSVC-only generator expression, so the copy cannot be expressed at all when
-# the target linker is not MSVC's.
-if(MSVC)
-    # Copy the linker-generated .pdb alongside the exe
-    add_custom_command(TARGET OpenTS POST_BUILD
-        COMMAND ${CMAKE_COMMAND} -E copy_if_different
-            "$<TARGET_PDB_FILE:OpenTS>"
-            "${TS_RUN_DIR}"
-    )
-
-    # Copy the linker-generated .map (sits next to the exe, no GenEx for it)
-    add_custom_command(TARGET OpenTS POST_BUILD
-        COMMAND ${CMAKE_COMMAND} -E copy_if_different
-            "$<TARGET_FILE_DIR:OpenTS>/$<TARGET_FILE_BASE_NAME:OpenTS>.map"
-            "${TS_RUN_DIR}"
-    )
-endif()
+add_dependencies(OpenTS OpenTSUIFiles)
 
 #
 # ---------------------------------------------------------

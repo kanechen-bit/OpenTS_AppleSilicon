@@ -33,7 +33,7 @@ class VoxelAnimClass : public ObjectClass, public BounceClass
 		VoxelAnimClass(VoxelAnimTypeClass const * type, Coord const & coord, HouseClass * house = NULL);
 		virtual ~VoxelAnimClass(void) override;
 
-		virtual HRESULT STDMETHODCALLTYPE GetClassID(CLSID * retval) override;
+		virtual ClassID Class_ID(void) const override;
 
 		virtual void Serialize(SaveStreamClass & stream) override;
 
@@ -53,8 +53,6 @@ class VoxelAnimClass : public ObjectClass, public BounceClass
 		void Make_Visible(void) {IsInvisible = false;}
 
 	public:
-		/// Unused
-		int Unused1;
 
 		/*
 		 * This points to the type class that describes this voxel animation -- the voxel to

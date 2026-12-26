@@ -32,9 +32,9 @@ class AlphaShapeClass : public AbstractClass
 		*/
 		AlphaShapeClass(ObjectClass * owner, int x, int y);
 		AlphaShapeClass(void);
-		~AlphaShapeClass(void);
+		~AlphaShapeClass(void) override;
 
-		virtual HRESULT STDMETHODCALLTYPE GetClassID(CLSID * retval) override;
+		virtual ClassID Class_ID(void) const override;
 
 		virtual void Serialize(SaveStreamClass & stream) override;
 

@@ -4,11 +4,12 @@ scope: random-map-generation
 label: Generated map width
 see_also: ["Height", "NumPlayers"]
 when_omitted:
-  kind: unchanged
-  note: The read passes the current setting through, and the generator's settings outlive one map, so an omitted assignment keeps whatever the last map built in this session left behind.
+  kind: value
+  value: "0"
+  note: The narrowest playable area the chosen player count allows.
 ---
 
-The figure is a size index rather than a cell count, and it is turned into one exactly as [`Height`](/keys/height/#scope-random-map-generation) describes, from the same figures: the two share their minimum and maximum tables, so a square pair of indices gives a square playable area. The generated map itself is four columns wider than the playable area. [Map seed files](/formats/map-seed/) covers the section it is written in.
+The figure is a size index, not a cell count. It sets the width of the generated playable area the same way [`Height`](/keys/height/#scope-random-map-generation) sets its depth, from the same size range for the player count. `0` gives the narrowest map for that many players and `3` the widest. Equal `Width` and `Height` give a square playable area. The generated map is four columns wider than the playable area. [Map seed files](/formats/map-seed/) covers the section it is written in.
 
 ```ini title="map seed file"
 [RandomMap]
@@ -16,8 +17,6 @@ NumPlayers=4
 Width=3
 ```
 
-The index is also compared directly, alongside the height and the player count, when the map generator dialog decides whether a fresh preview can reuse the terrain it already has. Changing it therefore costs a full rebuild even where the resulting cell count would have been the same.
+On a map whose [`Biome`](/keys/biome/) is mutated, `Width` and `Height` also set how many mold and crystal growths appear. With N equal to `(Width + 1) × (Height + 1)`, the generator makes between 3 and N / 4 + 4 mold attempts, with N / 4 rounded down, and between 6 and N + 8 crystal attempts. An attempt that finds no room places nothing.
 
-On a mutated map the two indices are added to one another as small whole numbers to scale the growths: the mold count is drawn from three up to a quarter of `(Width + 1) × (Height + 1)` plus four, and the crystal count from six up to that product plus eight.
-
-The figure is held to `0` through `3` on the same paths as the height, and left alone on the same one — a seed file read as the game starts.
+When a map is [generated from a file](/systems/map-generation/#the-dialog-path-and-the-scenario-path), a value below `0` becomes `0` and one above `3` becomes `3`.

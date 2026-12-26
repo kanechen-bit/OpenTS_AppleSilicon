@@ -35,7 +35,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <new.h>
+#include <new>
 
 
 /*
@@ -67,16 +67,7 @@ class SHAEngine
 
 	private:
 
-		/*
-		**	SHA-1 mixes 32-bit words, and this union overlays those five words with
-		**	the 20-byte digest. Win32's `unsigned long` is 4 bytes, which is the
-		**	width this code was written against. Under LP64 it is 8, which makes the
-		**	union 40 bytes: the digest copy would then spill 20 bytes past the
-		**	caller's buffer, the byte-reversal loop would run 10 times over a
-		**	5-element array, and -- worse -- every `_rotl(alt.Long[..], n)` in
-		**	Process_Block would rotate a 64-bit value, discarding the wrapped bits.
-		**	Spell the word width explicitly so the algorithm stays 32-bit everywhere.
-		*/
+		// SHA-1 words are 32 bits; LP64 makes unsigned long 64.
 		typedef union {
 			unsigned int Long[5];
 			unsigned char Char[20];

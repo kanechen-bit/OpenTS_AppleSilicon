@@ -7,6 +7,8 @@ when_omitted:
   value: "0"
 ---
 
-A [drone placed beside its structure](/systems/superweapons/#hunter-seeker) starts its climb the moment it is given somewhere to go, and each frame it is moving it rises by the smaller of this figure and the distance still separating it from its flight level. The lift-off ends once it reaches that level, and every later climb uses [`HunterSeekerAscentSpeed`](/keys/hunterseekerascentspeed/) instead.
+A [hunter seeker](/systems/superweapons/#hunter-seeker) lifts off as soon as it has somewhere to fly. Each frame of the lift-off it climbs this many leptons, or the distance left to its flight level if that is smaller. The stock rules use `6`, about a fortieth of a cell a frame.
 
-At the stored figure the step is zero, so the drone gains no altitude at all. The approach that carries a drone onto its target and detonates it is entered only once the drone is off the ground and no longer lifting off.
+Lift-off ends when the drone reaches its flight level. Every later climb uses [`HunterSeekerAscentSpeed`](/keys/hunterseekerascentspeed/) instead.
+
+The drone cannot detonate on its target until lift-off has ended. At `0` it never gains height, so it never finishes lifting off and never detonates.

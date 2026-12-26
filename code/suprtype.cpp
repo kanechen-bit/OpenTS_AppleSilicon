@@ -7,7 +7,6 @@
  * See LICENSE.md for applicable additional terms and warranty disclaimers.
  ******************************************************************************/
 
-#define INCLUDE_COM
 #include "always.h"
 
 #include "suprtype.h"
@@ -23,6 +22,7 @@
 #include "mouse.h"
 #include "savestream.h"
 #include "sun.h"
+#include "super.h"
 #include "swizzle.h"
 #include "weapon.h"
 
@@ -77,7 +77,8 @@ SuperWeaponTypeClass::SuperWeaponTypeClass(char const * ininame) :
 	SidebarImage(),
 	UseChargeDrain(false),
 	IsPowered(true),
-	IsManualControl(false)
+	IsManualControl(false),
+	Description("")
 {
 	Create_ID();
 	HeapID = (SuperWeaponType)SuperWeaponTypes.Count();
@@ -97,17 +98,9 @@ SuperWeaponTypeClass::~SuperWeaponTypeClass(void)
 }
 
 
-/// <summary>
-/// Fetches the class identifier of this object.
-/// The save game system uses this to know which class to construct when the object is
-/// read back in.
-/// </summary>
-/// <returns>Returns with S_OK, or E_POINTER if no destination was supplied.</returns>
-HRESULT STDMETHODCALLTYPE SuperWeaponTypeClass::GetClassID(CLSID * retval)
+ClassID SuperWeaponTypeClass::Class_ID(void) const
 {
-	if (retval == NULL) return(E_POINTER);
-	*retval = CLSID_SuperWeaponTypeClass;
-	return(S_OK);
+	return(ClassID_SuperWeaponTypeClass);
 }
 
 
@@ -153,6 +146,7 @@ void SuperWeaponTypeClass::Serialize(SaveStreamClass & stream)
 	stream.Serialize(UseChargeDrain);
 	stream.Serialize(IsPowered);
 	stream.Serialize(IsManualControl);
+	stream.Serialize(Description);
 }
 
 
@@ -175,15 +169,13 @@ void SuperWeaponTypeClass::Compute_CRC(CRCEngine & crc) const
 {
 	BASECLASS::Compute_CRC(crc);
 	crc(HeapID);
-	crc(Action);
-	crc(VoxRecharge);
-	crc(VoxCharging);
-	crc(VoxImpatient);
-	crc(VoxSuspend);
-	crc(IsPowered);
+	if (Weapon != NULL) crc(Weapon->Fetch_ID());
 	crc(RechargeTime);
 	crc(Type);
+	crc(Action);
+	if (AuxBuilding != NULL) crc(AuxBuilding->Fetch_ID());
 	crc(UseChargeDrain);
+	crc(IsPowered);
 	crc(IsManualControl);
 }
 
@@ -229,9 +221,11 @@ bool SuperWeaponTypeClass::Read_INI(CCINIClass const & ini)
 		AuxBuilding = TGet_Class(ini, IniName, "AuxBuilding", AuxBuilding);
 		UseChargeDrain = ini.Get_Bool(IniName, "UseChargeDrain", UseChargeDrain);
 		IsManualControl = ini.Get_Bool(IniName, "ManualControl", IsManualControl);
+		Description = ini.Get_String(Name(), "Description", Description.c_str());
+
 		CameoSortOrder = ini.Get_Int(IniName, "CameoSortOrder", CameoSortOrder);
 
-		float recharge = ini.Get_Float(IniName, "RechargeTime");
+		double recharge = ini.Get_Float(IniName, "RechargeTime");
 		if (recharge != 0.0) {
 			RechargeTime = recharge * TICKS_PER_MINUTE;
 		}
@@ -315,41 +309,13 @@ ActionType SuperWeaponTypeClass::What_Action(Cell const & cell, ObjectClass * ob
 		return(Action);
 	}
 
-	AbstractClass * target;
-	Cell target_cell;
-
-	if (object != NULL) {
-		target = object;
-		target_cell = object->PositionCell;
-	} else {
-		target = &Map[cell];
-		target_cell = cell;
-	}
-
-	BuildingClass * cannon = NULL;
-	int mindist = INT_MAX;
-
-	for (int i = 0; i < Buildings.Count(); i++) {
-		BuildingClass * building = Buildings[i];
-		if (building->Class->IsEMPulseCannon && building->House == PlayerPtr && building->Is_Powered_On()) {
-			if (building->Distance(target) < mindist) {
-				mindist = building->Distance(target);
-				cannon = building;
-			}
-		}
-	}
-
-	if (cannon == NULL) {
+	if (HeapID >= PlayerPtr->SuperWeapon.Count()) {
 		return(ACTION_EMPULSE_RANGE);
 	}
 
-	WeaponTypeClass *weap = cannon->Get_Class_Weapon_Data()->Weapon;
-	int range = weap->Range / CELL_LEPTON;
-	Cell cannon_cell = cannon->PositionCell;
-	Cell dist(target_cell - cannon_cell);
-	if (dist.X * dist.X + dist.Y * dist.Y < range * range) {
-		return(ACTION_EMPULSE);
+	SuperClass const * super = PlayerPtr->SuperWeapon[HeapID];
+	if (super->Pulse_Launch_Site(cell) == NULL || !super->Is_In_Range(cell)) {
+		return(ACTION_EMPULSE_RANGE);
 	}
-
-	return(ACTION_EMPULSE_RANGE);
+	return(ACTION_EMPULSE);
 }

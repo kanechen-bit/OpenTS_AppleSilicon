@@ -15,4 +15,4 @@ credit:
 - CCHyper
 ---
 
-`SkipScoreScreen=yes` in a launch file ends a skirmish or network match without its score screen. The round is still counted and an ending movie the file asked for still plays. A map's own `SkipScore` keeps its campaign meaning and does not reach that screen.
+`SkipScoreScreen=yes` in `[Settings]` of `SPAWN.INI` skips the score screen at the end of a skirmish or network match. The ending movie still plays when `PlayMoviesInMultiplayer=yes` turns movies on. A map's `SkipScore` still affects only campaign missions.

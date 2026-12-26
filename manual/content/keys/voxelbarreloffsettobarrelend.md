@@ -3,23 +3,31 @@ key: VoxelBarrelOffsetToBarrelEnd
 summary: Where a building with a voxel barrel creates its shots.
 see_also: ["BarrelAnimIsVoxel", "VoxelBarrelScale", "VoxelBarrelOffsetToPitchPivotPoint", "PrimaryFireFLH", "Burst"]
 when_omitted:
-  kind: context-dependent
-  note: No value is established. A BuildingType whose rules never assign the key keeps whatever the memory it was allocated from held.
+  kind: value
+  value: "0,0,0"
 ---
 
-Three whole numbers, `X,Y,Z`, in leptons — 256 to a cell. The offset runs through the same placement the drawn barrel does, so it is measured on the pitched gun: `X` out along the barrel, `Y` to its left and `Z` square to it, with [`VoxelBarrelScale`](/keys/voxelbarrelscale/) multiplying all three before the pivot offsets carry it out to the structure. It is the only one of the four offsets that nothing draws.
+`VoxelBarrelOffsetToBarrelEnd` sets where a [`BarrelAnimIsVoxel=yes`](/keys/barrelanimisvoxel/) building's shots start: the end of its barrel. The projectile is created there, the firing solution is measured from there, and the fire animation and laser beam appear there. It replaces the positions that [`PrimaryFireFLH`](/keys/primaryfireflh/) gives other buildings.
 
-On a [`BarrelAnimIsVoxel=yes`](/keys/barrelanimisvoxel/) building it replaces both points that [`PrimaryFireFLH`](/keys/primaryfireflh/) would otherwise fix: the mounting, where the projectile is created and the firing solution is measured from, and the muzzle, where the fire animation and beam appear. The two are the same point here, so the shot and its flash always leave the barrel together, and both rise as the gun elevates.
+The value is three whole numbers, `X,Y,Z`, in leptons, 256 to a cell. They are measured from the point where the barrel model is hung, which [`VoxelBarrelOffsetToBuildingPivotPoint`](/keys/voxelbarreloffsettobuildingpivotpoint/), [`VoxelBarrelOffsetToRotatePivotPoint`](/keys/voxelbarreloffsettorotatepivotpoint/) and [`VoxelBarrelOffsetToPitchPivotPoint`](/keys/voxelbarreloffsettopitchpivotpoint/) set together. The offset turns and elevates with the barrel:
+
+- `X` runs out along the barrel.
+- `Y` runs to the barrel's left.
+- `Z` runs at right angles to both.
+
+[`VoxelBarrelScale`](/keys/voxelbarrelscale/) multiplies all three, so a barrel drawn smaller also fires from closer in. [`TurretAnimX`](/keys/turretanimx/) and [`TurretAnimY`](/keys/turretanimy/) move the point along with the barrel. Unlike the three pivot offsets, this offset does not change how the barrel is drawn.
 
 ```ini title="rules.ini"
 [MYARTILLERY] ; a BuildingType registered in [BuildingTypes]
 BarrelAnimIsVoxel=yes
 VoxelBarrelScale=.75
-VoxelBarrelOffsetToBarrelEnd=350,75,0 ; drawn at .75, the muzzle sits 262 leptons out
+VoxelBarrelOffsetToBarrelEnd=350,75,0 ; at .75 scale, the shot starts 262 leptons along the barrel
 ```
 
-A [`Burst`](/keys/burst/) weapon alternates: the first shot of a burst uses `Y` as written and the second mirrors it, giving a pair of muzzles either side of the barrel, while a third shot and any after it are centered on the barrel instead.
+A [`Burst`](/keys/burst/) weapon alternates between two barrels. The first shot of a burst uses `Y` as written and the second uses `-Y`. A third shot and any after it start on the barrel's center line, at `Y` = `0`.
 
-:::danger[Every voxel barrel must set all four offsets]
-The four pivot offsets have no starting value of their own: a BuildingType whose rules never assign one keeps whatever the memory it was allocated from held. A `BarrelAnimIsVoxel=yes` building that leaves one out draws its barrel, and creates its shells, at a point nothing in the files chose, and not necessarily the same point from one run to the next. A value written with fewer than three numbers leaves the components it did not supply in the same indeterminate state, this time from the parser's own scratch space.
+A [`PrimaryFirePixelOffset`](/keys/primaryfirepixeloffset/) in the building's art entry takes precedence over this key.
+
+:::caution[Set this offset on every barrel building]
+A `BarrelAnimIsVoxel=yes` building that leaves this offset at `0,0,0` creates its shots where the barrel is hung, not at its end. A value that is not three whole numbers is ignored, and the earlier value stays in place.
 :::

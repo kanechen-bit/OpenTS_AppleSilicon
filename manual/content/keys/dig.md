@@ -12,10 +12,16 @@ when_omitted:
 Dig=MYDIGCLOUD ; an AnimType registered in [Animations]
 ```
 
-A tunneling vehicle creates the animation at its own position at three points in a trip: when it has finished turning to face its destination and starts to dig in, when the nose-down rotation completes and the descent begins, and when it rises back to within fifty leptons of ground level on the way out. Each of the three also plays [`DigSound`](/keys/digsound/).
+A vehicle with the tunnel [`Locomotor`](/keys/locomotor/) creates this animation at its position at three points of a trip underground:
 
-A fourth point can play the sound alone. When a vehicle arrives beneath its destination in a cell it cannot enter, or one outside the local radar, it starts to rise there rather than looking for another spot, and plays the sound without an animation — but only if it is already within fifty leptons of ground level, which a burrowing vehicle is not.
+1. when it has turned to face its destination and starts to dig in;
+2. when the nose-down dig-in finishes and it starts to sink;
+3. when, rising at its destination, it comes within 50 leptons of ground level.
 
-:::danger[An unset animation crashes the game at the first burrow]
-The animation is created without first checking that one was named, so with the key unset the game crashes as soon as a subterranean vehicle is given somewhere to go.
+Each time, [`DigSound`](/keys/digsound/) plays with it.
+
+A cancelled move can skip points. If the move is cancelled during the dig-in, the vehicle levels out on the surface after the first point. If it is cancelled while the vehicle sinks, the vehicle rises again where it is, and the third point plays only if it had already sunk 50 leptons or more.
+
+:::danger[Set Dig before using tunneling vehicles]
+With the key unset or set to `none`, the game crashes the first time a tunneling vehicle turns to face a destination and starts to dig in.
 :::

@@ -7,7 +7,6 @@
  * See LICENSE.md for applicable additional terms and warranty disclaimers.
  ******************************************************************************/
 
-#define INCLUDE_COM
 #include "always.h"
 
 #include "vanim.h"
@@ -55,7 +54,6 @@
 VoxelAnimClass::VoxelAnimClass(VoxelAnimTypeClass const * type, Coord const & coord, HouseClass * house) :
 	BASECLASS(),
 	Class((VoxelAnimTypeClass *)type),
-	Unused1(-1),
 	AttachedParticleSys(NULL),
 	House(house),
 	IsToDie(false),
@@ -118,7 +116,6 @@ VoxelAnimClass::VoxelAnimClass(VoxelAnimTypeClass const * type, Coord const & co
 VoxelAnimClass::VoxelAnimClass(void) :
 	BASECLASS(),
 	Class(NULL),
-	Unused1(-1),
 	AttachedParticleSys(NULL),
 	House(NULL),
 	IsToDie(false),
@@ -161,7 +158,7 @@ VoxelAnimClass::~VoxelAnimClass(void)
 /// <returns>bool; Was the animation queued for rendering?</returns>
 bool VoxelAnimClass::Render(Rect &cliprect, bool forced, bool extras_only) const
 {
-	if (Map[Center_Coord()].IsVisible) {
+	if (Map[Center_Coord()].IsVisible[PlayerPtr]) {
 		IsToDisplay = true;
 	}
 	return(BASECLASS::Render(cliprect, forced, false));
@@ -388,11 +385,13 @@ void VoxelAnimClass::AI(void)
 						CellClass * cellptr = &Map[cell];
 						if (cellptr->Can_Tiberium_Germinate(NULL)) {
 							TiberiumClass * tiberium = Tiberiums[Which_Tiberium_Type(OVERLAY_TIBERIUM2_01)];
+							int overlay = tiberium->Overlay->HeapID;
 							if (cellptr->Ramp) {
-								new OverlayClass(Scen->RandomNumber(0, 1) + *(&OverlayTypes[2 * cellptr->Ramp - 2] + tiberium->Variety + tiberium->Overlay->HeapID), cellptr->CellID, HOUSE_NONE);
+								overlay += tiberium->Variety + 2 * cellptr->Ramp - 2 + Scen->RandomNumber(0, 1);
 							} else {
-								new OverlayClass(*(&OverlayTypes[Scen->RandomNumber(0, 11)] + tiberium->Overlay->HeapID), cellptr->CellID, HOUSE_NONE);
+								overlay += Scen->RandomNumber(0, 11);
 							}
+							new OverlayClass(OverlayTypes[overlay], cellptr->CellID, HOUSE_NONE);
 							tiberium->Queue_Growth(cellptr->CellID);
 							cellptr->OverlayData = 0;
 
@@ -419,11 +418,13 @@ void VoxelAnimClass::AI(void)
 				CellClass * cellptr = &Map[Get_Bounce_Coord()];
 				if (cellptr->Can_Tiberium_Germinate(NULL)) {
 					TiberiumClass * tiberium = Tiberiums[Which_Tiberium_Type(OVERLAY_TIBERIUM2_01)];
+					int overlay = tiberium->Overlay->HeapID;
 					if (cellptr->Ramp) {
-						new OverlayClass(Scen->RandomNumber(0, 1) + *(&OverlayTypes[2 * cellptr->Ramp - 2] + tiberium->Variety + tiberium->Overlay->HeapID), cellptr->CellID, HOUSE_NONE);
+						overlay += tiberium->Variety + 2 * cellptr->Ramp - 2 + Scen->RandomNumber(0, 1);
 					} else {
-						new OverlayClass(*(&OverlayTypes[Scen->RandomNumber(0, 11)] + tiberium->Overlay->HeapID), cellptr->CellID, HOUSE_NONE);
+						overlay += Scen->RandomNumber(0, 11);
 					}
+					new OverlayClass(OverlayTypes[overlay], cellptr->CellID, HOUSE_NONE);
 					tiberium->Queue_Growth(cellptr->CellID);
 					cellptr->OverlayData = 0;
 					cellptr->Overlay_Render_Rect();
@@ -515,7 +516,6 @@ void VoxelAnimClass::Serialize(SaveStreamClass & stream)
 	BASECLASS::Serialize(stream);
 	BounceClass::Serialize(stream);
 
-	stream.Serialize(Unused1);
 	stream.Serialize(Class);
 	stream.Serialize(AttachedParticleSys);
 	stream.Serialize(House);
@@ -534,30 +534,32 @@ void VoxelAnimClass::Serialize(SaveStreamClass & stream)
 void VoxelAnimClass::Compute_CRC(CRCEngine & crc) const
 {
 	BASECLASS::Compute_CRC(crc);
-	crc(Unused1);
 	crc(Class->Fetch_ID());
 	if (AttachedParticleSys != NULL) {
 		crc(AttachedParticleSys->Fetch_ID());
 	}
-	crc(House->Fetch_ID());
+	if (House != NULL) {
+		crc(House->Fetch_ID());
+	}
 	crc(IsToDie);
 	crc(IsInvisible);
 	crc(ECCounter);
+
+	crc(Elasticity);
+	crc(Gravity);
+	crc(MaxVelocity);
+	crc(MyCoord.X);
+	crc(MyCoord.Y);
+	crc(MyCoord.Z);
+	crc(Velocity.X);
+	crc(Velocity.Y);
+	crc(Velocity.Z);
 }
 
 
-/// <summary>
-/// Fetches the class identifier used to persist this object.
-/// The save system writes this identifier ahead of the object data so that the loader
-/// knows what kind of object to reconstruct.
-/// </summary>
-/// <param name="retval">Pointer to the buffer that will receive the class identifier.</param>
-/// <returns>Returns with S_OK, or E_POINTER if no buffer was supplied.</returns>
-HRESULT STDMETHODCALLTYPE VoxelAnimClass::GetClassID(CLSID * retval)
+ClassID VoxelAnimClass::Class_ID(void) const
 {
-	if (retval == NULL) return(E_POINTER);
-	*retval = CLSID_VoxelAnimClass;
-	return(S_OK);
+	return(ClassID_VoxelAnimClass);
 }
 
 

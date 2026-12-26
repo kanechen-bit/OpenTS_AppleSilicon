@@ -7,7 +7,6 @@
  * See LICENSE.md for applicable additional terms and warranty disclaimers.
  ******************************************************************************/
 
-#define INCLUDE_COM
 #include "always.h"
 
 #include "isotile.h"
@@ -47,12 +46,13 @@ bool IsometricTileClass::Mark(MarkType mark)
 				if (Map.In_Radar(cell)) {
 					CellClass *cptr = &Map[cell];
 					int subtile = Class->SubTile_Index(x, y);
-					if (set->Fetch_Record(subtile) != NULL) {
+					IsoTileRecord const * record = set->Fetch_Record_Pointer_Unsafe(subtile);
+					if (record != NULL) {
 						if (mark == MARK_UP) {
 							if (cptr->ITType == Class->HeapID && cptr->SubTile == subtile) {
 								cptr->ITType = TILE_NONE;
 								cptr->SubTile = 0;
-								cptr->Height -= set->Fetch_Record(subtile)->Height;
+								cptr->Height -= record->Height;
 							}
 						} else if (mark == MARK_DOWN || mark == MARK_DOWN_FORCED) {
 							if (Class->HeapID == TILE_CLEAR) {
@@ -114,7 +114,7 @@ bool IsometricTileClass::Mark(MarkType mark)
 							}
 							cptr->Overlay = OVERLAY_NONE;
 							cptr->OverlayData = 0;
-							cptr->Height += set->Fetch_Record(subtile)->Height;
+							cptr->Height += record->Height;
 							cptr->Fixup_LAT();
 							cptr->Adjacent_Cell(FACING_N).Fixup_LAT();
 							cptr->Adjacent_Cell(FACING_E).Fixup_LAT();
@@ -139,19 +139,19 @@ bool IsometricTileClass::Mark(MarkType mark)
 
 /// <summary>
 /// Creates an isometric tile of the type specified.
-/// The tile is stamped onto the map straight away when a real cell is supplied, and is
-/// added to the global isometric tile list either way.
+/// The tile is added to the global isometric tile list. When a real cell is supplied, it is
+/// placed there straight away, which destroys it.
 /// </summary>
 /// <param name="cell">The cell to place the tile at, or CELL_NONE to leave it in limbo.</param>
 IsometricTileClass::IsometricTileClass(IsometricTileType type, Cell const & cell) :
 	BASECLASS(),
 	Class(IsometricTileTypes[type])
 {
+	IsometricTiles.Add(this);
+
 	if (cell != CELL_NONE) {
 		Unlimbo(Coord(cell));
 	}
-
-	IsometricTiles.Add(this);
 }
 
 
@@ -187,12 +187,17 @@ void IsometricTileClass::Serialize(SaveStreamClass & stream)
 /// This routine will stamp the tile's terrain data down into every cell it covers.
 /// </summary>
 /// <returns>bool; Was the tile placed onto the map?</returns>
-/// <remarks>Placing the tile down destroys it. Do not refer to the tile after this call.</remarks>
+/// <remarks>This call destroys the tile whether or not it was placed, such as when its art
+/// is missing. Do not refer to the tile after this call.</remarks>
 bool IsometricTileClass::Unlimbo(Coord const & coord, Dir256 dir)
 {
 	IsInLimbo = false;
 	PositionCoord = coord;
-	return(Mark(MARK_DOWN));
+	if (!Mark(MARK_DOWN)) {
+		delete this;
+		return(false);
+	}
+	return(true);
 }
 
 
@@ -226,18 +231,9 @@ RTTIType IsometricTileClass::Fetch_RTTI(void) const
 }
 
 
-/// <summary>
-/// Fetches the class identifier of this object.
-/// This routine is part of the persistence contract and is called by the save system
-/// when it must record what kind of object it is about to write out.
-/// </summary>
-/// <param name="retval">Pointer to the buffer that will receive the class identifier.</param>
-/// <returns>Returns with S_OK, or E_POINTER if no buffer was supplied.</returns>
-HRESULT STDMETHODCALLTYPE IsometricTileClass::GetClassID(CLSID * retval)
+ClassID IsometricTileClass::Class_ID(void) const
 {
-	if (retval == NULL) return(E_POINTER);
-	*retval = CLSID_IsometricTileClass;
-	return(S_OK);
+	return(ClassID_IsometricTileClass);
 }
 
 

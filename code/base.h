@@ -37,11 +37,6 @@
 #include "house.hh"
 #include "struct.hh"
 
-#if defined(OPENTS_EXPERIMENTAL_NONWIN32)
-#include "port/com_stub.h"
-#else
-#include <unknwn.h>
-#endif
 
 
 class CCINIClass;
@@ -107,8 +102,6 @@ class BaseClass
 		*/
 		void Read_INI(CCINIClass const & ini, char const * hname);
 		void Write_INI(CCINIClass & ini, char const * hname);
-		virtual HRESULT STDMETHODCALLTYPE Load(IStream * stream);
-		virtual HRESULT STDMETHODCALLTYPE Save(IStream * stream);
 		void Serialize(SaveStreamClass & stream);
 		virtual void Compute_CRC(CRCEngine &) const;
 
@@ -190,5 +183,3 @@ class BaseClass
 		/// Unused
 		static char const * const INI_NAME;
 };
-
-extern HouseClass *UnusedHouse;

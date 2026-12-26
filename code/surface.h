@@ -126,13 +126,3 @@ class Surface
 		int Width;
 		int Height;
 };
-
-/*
-** Diagnostic helper (OpenTS macOS port): dump a 565 surface to a PPM, or a
-** 16-bit/8-bit surface to a scaled grayscale PGM. Used to capture rendering
-** artifacts for offline analysis.
-*/
-void Dump_Surface_PPM(Surface * surface, char const * filename);
-void Dump_Surface_PGM(Surface * surface, char const * filename);
-
-extern int g_BlackDump;

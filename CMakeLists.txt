@@ -1,61 +1,73 @@
 cmake_minimum_required(VERSION 3.23)
 
-# The oldest macOS a build should run on, set before project() so it reaches the
-# compiler and linker command lines. Without it CMake stamps the *host* SDK into
-# LC_BUILD_VERSION, so a binary built on a recent macOS refuses to launch on
-# anything older while the app bundle's LSMinimumSystemVersion still advertises
-# an older version -- the app then dies at launch with no useful message instead
-# of a clear "requires macOS 27".
-#
-# 12.0 (Monterey) is the floor: it is the oldest release with the unified
-# arm64/x86 userland the Apple Silicon port needs. The API surface the port
-# actually uses is far older -- AppKit, CAMetalLayer and QuartzCore events all
-# predate it by a decade -- so this is a support decision rather than a technical
-# limit. Overridable to aim lower:
-#
-#   cmake -S . -B build -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0
-#
-# Windows builds ignore this entirely.
+# Sets the oldest macOS the build runs on. CMake honors it only before project(); without it
+# the binary requires the build host's macOS version. libc++ formats floating point from 13.3.
 if(APPLE AND NOT DEFINED CMAKE_OSX_DEPLOYMENT_TARGET)
-    set(CMAKE_OSX_DEPLOYMENT_TARGET "12.0" CACHE STRING
+    set(CMAKE_OSX_DEPLOYMENT_TARGET "13.3" CACHE STRING
         "Oldest macOS version this build should run on")
 endif()
 
-project(OpenTS VERSION 0.2.0 LANGUAGES C CXX)
+project(OpenTS VERSION 0.3.0 LANGUAGES C CXX)
 
-# A SemVer prerelease label, which project() cannot carry because it takes numbers only. Set it
-# to "beta1" and the version reads 0.1.0-beta1; leave it empty outside a prerelease series. The
-# manual's release registry is checked against both this and the project version.
+# The SemVer prerelease label, set apart because project() accepts only numbers. With "beta1",
+# version 1.2.3 reads 1.2.3-beta1. manual/data/releases.yaml must match this and the project
+# version.
 set(OPENTS_VERSION_PRERELEASE "")
 
-# Marks a build published under the version it declares, so that it is named by that version
-# alone. Every other build names the commit it came from as well.
+# A release candidate's label, such as "rc1", normally taken from a v<version>-<label> tag at
+# HEAD. The release workflow sets it from the tag it builds.
+set(OPENTS_VERSION_LABEL "" CACHE STRING "Prerelease label to build with, such as rc1")
+
+# An official build displays its version alone. Any other build also displays its commit when
+# git reports one.
 option(OPENTS_OFFICIAL_BUILD "Build as an official release of the declared version" OFF)
 
 option(OPENTS_EXPERIMENTAL_CLANG_CL "Build with clang-cl using the MSVC ABI" OFF)
 
-# Lets the tree be configured for a target OpenTS does not support, so that portability
-# work can be measured against a real compiler. Configuring is not supporting: the result
-# is not expected to build, and docs/BUILDING.md remains the authority on what is.
-option(OPENTS_EXPERIMENTAL_NONWIN32 "Configure for an unsupported non-Windows target" OFF)
+# Registers the tests that take over the desktop: they raise their own window, set the keyboard
+# state and move the pointer, and fail while another window holds the focus.
+option(OPENTS_DESKTOP_TESTS "Register the tests that need an otherwise idle desktop" OFF)
 
-if(NOT OPENTS_EXPERIMENTAL_NONWIN32)
-    if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang"
-       AND CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
-        if(NOT OPENTS_EXPERIMENTAL_CLANG_CL)
-            message(FATAL_ERROR
-                "The unsupported clang-cl experiment must be configured with "
-                "-DCMAKE_TOOLCHAIN_FILE=cmake/toolchains/clang-cl-msvc.cmake.")
-        endif()
-    elseif(MSVC)
-        if(MSVC_VERSION LESS 1930)
-            message(FATAL_ERROR "OpenTS requires MSVC 19.30 or newer.")
-        endif()
-    else()
+# Builds the unsupported native macOS target through the Win32 shim in code/port/.
+option(OPENTS_EXPERIMENTAL_NONWIN32 "Build the unsupported native macOS target" OFF)
+
+# Lets a target's FOLDER place it in a Visual Studio solution folder. The bgfx submodule sets
+# this as well, so declare it here rather than inherit it from a vendored build.
+set_property(GLOBAL PROPERTY USE_FOLDERS ON)
+
+
+if(OPENTS_EXPERIMENTAL_NONWIN32)
+    if(NOT APPLE)
+        message(FATAL_ERROR "OPENTS_EXPERIMENTAL_NONWIN32 builds only for macOS.")
+    endif()
+elseif(CMAKE_CXX_COMPILER_ID STREQUAL "Clang"
+   AND CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
+    if(NOT OPENTS_EXPERIMENTAL_CLANG_CL)
         message(FATAL_ERROR
-            "OpenTS requires the Visual Studio 2022 MSVC toolchain. "
-            "For the unsupported clang-cl experiment, configure with "
+            "The unsupported clang-cl experiment must be configured with "
             "-DCMAKE_TOOLCHAIN_FILE=cmake/toolchains/clang-cl-msvc.cmake.")
+    endif()
+elseif(MSVC)
+    if(MSVC_VERSION LESS 1930)
+        message(FATAL_ERROR "OpenTS requires MSVC 19.30 or newer.")
+    endif()
+    if(NOT CMAKE_SIZEOF_VOID_P EQUAL 4 AND NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
+        message(FATAL_ERROR
+            "OpenTS targets Win32 and x64. Reconfigure with -A Win32 or -A x64.")
+    endif()
+else()
+    message(FATAL_ERROR
+        "OpenTS requires the Visual Studio 2022 MSVC toolchain. "
+        "For the unsupported clang-cl experiment, configure with "
+        "-DCMAKE_TOOLCHAIN_FILE=cmake/toolchains/clang-cl-msvc.cmake.")
+endif()
+
+string(TOLOWER "${CMAKE_CXX_COMPILER_ARCHITECTURE_ID}" OPENTS_ARCH)
+if(NOT OPENTS_ARCH)
+    if(APPLE)
+        string(TOLOWER "${CMAKE_SYSTEM_PROCESSOR}" OPENTS_ARCH)
+    else()
+        set(OPENTS_ARCH "unknown")
     endif()
 endif()
 
@@ -63,11 +75,7 @@ if(WIN32)
     enable_language(RC)
 endif()
 
-# The port shim in code/port/ is guarded by the OPENTS_EXPERIMENTAL_NONWIN32
-# preprocessor macro, so every header can refuse to be included on a build that
-# did not opt in. option() sets a CMake variable, which the compiler never sees,
-# so the macro has to be defined separately. It is defined for the engine tree
-# only: thirdparty is configured the same either way and does not read it.
+# The code/port/ headers refuse to compile unless the compiler sees this macro.
 if(OPENTS_EXPERIMENTAL_NONWIN32)
     add_compile_definitions(OPENTS_EXPERIMENTAL_NONWIN32)
 endif()
@@ -75,20 +83,20 @@ endif()
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
-set(TS_RUN_DIR "${CMAKE_SOURCE_DIR}/Run" CACHE PATH "Tiberian Sun run directory")
+set(OPENTS_GAME_DIR "${CMAKE_SOURCE_DIR}/Run" CACHE PATH "Tiberian Sun game data directory")
 
 #
 # ---------------------------------------------------------
 # Build identity stamp
 # ---------------------------------------------------------
 #
-# The version resources, the version displays, and the debug log's opening banner all report
-# the version and commit that produced the binary. Stamping runs once here so the headers exist
-# before the first compile, and again per build through OpenTSBuildStamp so that committing does
-# not require a reconfigure to be reflected.
+# cmake/GitStamp.cmake runs here so the headers exist before the first compile, and on every
+# build through OpenTSBuildStamp so a new commit needs no reconfigure. The UI string-name table
+# is generated from language.h on the same schedule.
 set(OPENTS_GENERATED_DIR "${CMAKE_BINARY_DIR}/generated")
 set(OPENTS_VERSION_HEADER "${OPENTS_GENERATED_DIR}/opents_version.h")
 set(OPENTS_STAMP_HEADER "${OPENTS_GENERATED_DIR}/opents_build.h")
+set(OPENTS_STRINGS_HEADER "${OPENTS_GENERATED_DIR}/opents_strings.h")
 file(MAKE_DIRECTORY "${OPENTS_GENERATED_DIR}")
 
 set(OPENTS_STAMP_ARGS
@@ -96,18 +104,28 @@ set(OPENTS_STAMP_ARGS
     "-DOPENTS_VERSION_MINOR=${PROJECT_VERSION_MINOR}"
     "-DOPENTS_VERSION_PATCH=${PROJECT_VERSION_PATCH}"
     "-DOPENTS_VERSION_PRERELEASE=${OPENTS_VERSION_PRERELEASE}"
+    "-DOPENTS_VERSION_LABEL=${OPENTS_VERSION_LABEL}"
     "-DOPENTS_OFFICIAL_BUILD=${OPENTS_OFFICIAL_BUILD}"
     "-DOPENTS_SOURCE_DIR=${CMAKE_SOURCE_DIR}"
     "-DOPENTS_VERSION_HEADER=${OPENTS_VERSION_HEADER}"
     "-DOPENTS_STAMP_HEADER=${OPENTS_STAMP_HEADER}"
+    "-DOPENTS_ARCH=${OPENTS_ARCH}"
     -P "${CMAKE_SOURCE_DIR}/cmake/GitStamp.cmake"
 )
 
+set(OPENTS_STRINGS_ARGS
+    "-DOPENTS_LANGUAGE_HEADER=${CMAKE_SOURCE_DIR}/code/language/language.h"
+    "-DOPENTS_STRINGS_HEADER=${OPENTS_STRINGS_HEADER}"
+    -P "${CMAKE_SOURCE_DIR}/cmake/StringTable.cmake"
+)
+
 execute_process(COMMAND ${CMAKE_COMMAND} ${OPENTS_STAMP_ARGS})
+execute_process(COMMAND ${CMAKE_COMMAND} ${OPENTS_STRINGS_ARGS})
 
 add_custom_target(OpenTSBuildStamp ALL
     COMMAND ${CMAKE_COMMAND} ${OPENTS_STAMP_ARGS}
-    COMMENT "Stamping the build identity"
+    COMMAND ${CMAKE_COMMAND} ${OPENTS_STRINGS_ARGS}
+    COMMENT "Stamping the build identity and the string-name table"
     VERBATIM
 )
 
@@ -116,13 +134,7 @@ add_subdirectory(code)
 add_subdirectory(code/language)
 
 if(OPENTS_EXPERIMENTAL_NONWIN32)
-    # The harnesses are written against MSVC and the Win32 platform layer: 33 of
-    # the 34 directories pass /EHsc, /MT and /arch:SSE2, and most link kernel32
-    # or ws2_32. They exist to test the engine on the platform it ships for, so
-    # bringing them along is a separate pass from bringing the engine along --
-    # and leaving them in would make a full build fail on a target the engine
-    # itself now builds cleanly on. The experimental configuration therefore
-    # builds the engine, the VQA player and the language library only.
+    # The test harnesses use MSVC flags and Win32 libraries.
     message(STATUS "OpenTS: skipping tests -- the harnesses target MSVC/Win32.")
 else()
     enable_testing()

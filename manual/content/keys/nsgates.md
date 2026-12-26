@@ -7,6 +7,8 @@ when_omitted:
   value: ""
 ---
 
-The first entry the country this house acts as may own is the gate the [perimeter planner](/systems/ai-base-building/#walls-and-gates) fits into a wall run along the east or west edge of the base — the two edges whose runs travel north to south. The north and south edges take [`EWGates`](/keys/ewgates/) instead. Nothing requires the entry to be a gate.
+The [perimeter planner](/systems/ai-base-building/#walls-and-gates) sets a gate into a wall run on the east or west edge of the base. The gate is the first entry here that [the country this house acts as](/keys/actslike/) [may own](/keys/owner/). Wall runs on those two edges travel north to south. The north and south edges take [`EWGates`](/keys/ewgates/) instead. Nothing checks that the entry is a gate.
 
-The engine builds a gate node from that entry without checking that the list held one that country may own.
+:::danger[Give every wall-building country a gate it may own]
+If the planner needs a gate on an east or west edge and the list holds no entry that the country this house acts as may own, the game crashes.
+:::

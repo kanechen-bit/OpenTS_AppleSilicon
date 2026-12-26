@@ -256,9 +256,9 @@ void Destroy_Connection(int id, int error)
 	//------------------------------------------------------------------------
 	txt[0] = '\0';
 	if (error==1) {
-		sprintf(txt,Fetch_String(TXT_CONNECTION_LOST), housep->IniName.c_str());
+		sprintf(txt,Fetch_String(TXT_CONNECTION_LOST), Session.Shown_Name(housep).c_str());
 	} else if (error==0) {
-		sprintf(txt,Fetch_String(TXT_LEFT_GAME), housep->IniName.c_str());
+		sprintf(txt,Fetch_String(TXT_LEFT_GAME), Session.Shown_Name(housep).c_str());
 	}
 
 	if (strlen(txt)) {
@@ -287,7 +287,7 @@ void Destroy_Connection(int id, int error)
 	//------------------------------------------------------------------------
 	Ipx.Delete_Connection(id);
 
-	// Every survivor reports the departure; execution makes later copies no-ops.
+	// Every survivor reports the departure; the player is removed once more than half of the others have.
 	if (PlayerPtr != NULL) {
 		OutList.push_back(EventClass(PlayerPtr->HeapID, EventClass::REMOVEPLAYER, id));
 	}

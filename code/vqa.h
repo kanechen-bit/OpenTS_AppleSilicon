@@ -20,6 +20,7 @@
 #include "ccfile.h"
 
 #include <vqaplay.h>
+#include <windows.h>
 
 //==========================================================================
 // PUBLIC FUNCTIONS
@@ -166,4 +167,4 @@ class VQAClass
 
 }; /* VQAClass */
 
-bool VQA_Message_Handler(void);
+void VQA_Message_Handler(void);

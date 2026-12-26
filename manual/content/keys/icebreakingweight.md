@@ -1,7 +1,7 @@
 ---
 key: IceBreakingWeight
 summary: Vehicle weight at or above which crossing ice breaks it open into water.
-see_also: [IceCrackingWeight, Weight, IceCrackSounds]
+see_also: [IceCrackingWeight, Icebreaker, Weight, IceCrackSounds]
 when_omitted:
   kind: value
   value: "4"
@@ -12,21 +12,24 @@ when_omitted:
 IceBreakingWeight=6
 
 [MYHVYTNK]  ; synthetic UnitType
-Weight=6    ; equal to the threshold, so it breaks the ice rather than cracking it
+Weight=6    ; equal to the threshold, so it breaks the ice
 ```
 
-The figure is compared against the crossing type's [`Weight`](/keys/weight/), a bare number carried by the type definition with no unit attached. Arrival runs two weight tests in order, and the second is reached only where the first fails:
+A vehicle whose [`Weight`](/keys/weight/) is at or above this value breaks the ice it drives onto. The test runs each time a vehicle finishes entering a cell, and only in a theater whose [`IsIceGrowthEnabled`](/keys/isicegrowthenabled/) is `yes`. Infantry and aircraft never break ice, however heavy. A vehicle on a bridge over the ice is exempt.
 
-1. weight at or above this figure — the ice is broken open into water;
-2. otherwise, weight at or above [`IceCrackingWeight`](/keys/icecrackingweight/) — the ice is cracked;
-3. otherwise, the ice is left alone.
+The vehicle is tested in this order:
 
-Both comparisons are at-or-above, so a vehicle whose weight exactly matches this value takes step 1. And since step 2 is only ever reached from a failed step 1, a vehicle at or above this weight never cracks ice: it either opens it, or — where the block below refuses to give way — leaves it untouched.
+1. With [`Icebreaker=yes`](/keys/icebreaker/), it breaks the ice whatever its weight.
+2. With a [movement zone](/reference/enums/movement-zone/) of `Water` or `WaterBeach`, it leaves the ice alone however heavy it is.
+3. At or above this value, it breaks the ice.
+4. Otherwise, at or above [`IceCrackingWeight`](/keys/icecrackingweight/), it cracks the ice.
+5. Otherwise, the ice is left alone.
 
-Only a vehicle runs the test, only in the snow theater, and only as it finishes arriving in a cell. Infantry and aircraft never trigger it however heavy they are, and a vehicle crossing on a bridge over the ice is exempt.
+Breaking affects a two-by-two block of cells: the cell the vehicle is in and three neighbors roughly in the direction it faces. Nothing happens, and the vehicle drives on, when any cell of the block holds neither ice nor open water, or when no cell of the block holds full or cracked ice. The thin edge pieces of an ice sheet count as open water, so a block of open water and edge pieces never breaks. Otherwise all four cells become open water, and the ice around them is redrawn to match.
 
-Breaking takes a two-by-two block of cells laid out ahead of the vehicle's facing. Every cell of that block must already be water or ice or nothing happens at all; when the block does give way, all four cells take the broken edge tile of an ice set picked afresh for each cell and the ice around them is re-dressed to suit. Vehicles standing on the block start sinking and are stunned, infantry and aircraft on it are removed outright and fire the destroyed events of any trigger attached to them, and each affected object leaves a wake animation behind.
+Objects on the block are affected by type:
 
-:::caution[Amphibious movement does not save the vehicle that broke through]
-A vehicle standing on the block is spared the sinking when its [movement zone](/reference/enums/movement-zone/) is `Amphibious`, `AmphibiousCrusher` or `AmphibiousDestroyer`. The vehicle whose arrival broke the ice is set sinking and stunned afterwards regardless of its movement zone, so that exemption does not reach it.
-:::
+- Vehicles start sinking and are stunned, unless their movement zone is `Amphibious`, `AmphibiousCrusher`, `AmphibiousDestroyer`, `Water` or `WaterBeach`. A vehicle in one of those zones stays afloat.
+- Infantry and aircraft are removed. Each one fires the destroyed events of any trigger attached to it.
+
+Every object that sinks or is removed leaves a [`Wake`](/keys/wake/) animation. The vehicle that broke the ice is one of the objects on the block, so it sinks with the ice unless its movement zone is one of those five. [Sinking vehicles](/systems/destruction-and-debris/#sinking-vehicles) describes what a sinking vehicle does.

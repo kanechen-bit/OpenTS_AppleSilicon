@@ -58,9 +58,9 @@ class AITriggerTypeClass : public AbstractTypeClass
 
 	public:
 		AITriggerTypeClass(const char *name = NULL);
-		~AITriggerTypeClass(void);
+		~AITriggerTypeClass(void) override;
 
-		virtual HRESULT STDMETHODCALLTYPE GetClassID(CLSID * retval) override;
+		virtual ClassID Class_ID(void) const override;
 
 		static AITriggerTypeClass * Find_Or_Make(char const * ininame);
 

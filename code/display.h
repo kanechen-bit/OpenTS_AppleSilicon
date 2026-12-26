@@ -65,8 +65,8 @@ class DisplayClass: public MapClass
 		friend class Tactical;
 
 	public:
-		virtual HRESULT Load(IStream * stream);
-		virtual HRESULT Save(IStream * stream);
+		virtual bool Load(SaveStreamClass & stream);
+		virtual bool Save(SaveStreamClass & stream);
 
 		virtual void Serialize(SaveStreamClass & stream) override;
 
@@ -116,7 +116,8 @@ class DisplayClass: public MapClass
 		//-------------------------------------------------------------------------
 		DisplayClass(void);
 
-		virtual void Read_INI(CCINIClass const & ini);
+		// False when the terrain packs were damaged and only part of the map was read.
+		virtual bool Read_INI(CCINIClass const & ini);
 		void Write_INI(CCINIClass & ini);
 
 		/*
@@ -137,11 +138,10 @@ class DisplayClass: public MapClass
 		/*
 		**	Added functionality.
 		*/
-		void All_To_Look(bool units_only=false, bool=false);
-		void Constrained_Look(Coord const & coord, LEPTON distance);
-		void Shroud_Cell(Cell const & cell);
+		void All_To_Look(bool units_only=false, bool=false, HouseClass const * house=NULL);
+		void Shroud_Cell(Cell const & cell, HouseClass * house);
 		void Encroach_Shadow(void);
-		void Fog_Cell(Cell const & cell);
+		void Fog_Cell(Cell const & cell, HouseClass * house);
 		void Encroach_Fog(void);
 		void Center_Map(void);
 		virtual char const * Help_Text(int id);
@@ -171,6 +171,8 @@ class DisplayClass: public MapClass
 		Cell Calculated_Cell(SourceType dir, Cell const & waypoint=CELL_NONE, Cell const & cell=CELL_NONE, SpeedType loco=SPEED_FOOT, bool zonecheck=true, MZoneType mzone=MZONE_NORMAL) const;
 		bool Passes_Proximity_Check(ObjectTypeClass const * object, HousesType house, Cell const * list, Cell const & trycell) const;
 		bool Passes_Shroud_Check(ObjectTypeClass const * object, HousesType house, Cell const * list, Cell const & trycell) const;
+		static bool Is_Anchored_Placement(BuildingTypeClass const * building, HouseClass const * house, Cell const & trycell);
+		static bool Is_Unshrouded_Placement(BuildingTypeClass const * building, HouseClass const * house, Cell const & trycell);
 		ObjectClass * Cell_Object(Cell const & cell, Point2D const & point) const;
 		ObjectClass * Next_Object(ObjectClass * object) const;
 		ObjectClass * Prev_Object(ObjectClass * object) const;
@@ -285,7 +287,7 @@ class DisplayClass: public MapClass
 				TacticalClass(void) : GadgetClass(0,0,0,0,LEFTPRESS|LEFTRELEASE|LEFTHELD|LEFTUP|RIGHTPRESS|RIGHTRELEASE|RIGHTHELD,true) {};
 
 			protected:
-				virtual int Action(unsigned flags, KeyNumType & key);
+				virtual int Action(unsigned flags, KeyNumType & key) override;
 		};
 		friend class TacticalClass;
 
@@ -296,6 +298,8 @@ class DisplayClass: public MapClass
 		static TacticalClass TacButton;
 
 	private:
+
+		bool Uncover_Cell(Cell const & cell, HouseClass * house, bool shroud, bool fog);
 
 		/*
 		**	This is a utility flag that is set during the icon draw process only if there

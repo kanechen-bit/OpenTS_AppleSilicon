@@ -239,7 +239,7 @@ class WDTTerritory {
 				 * These flags say which of the territory's settings the player is
 				 * left free to change before the battle begins. A setting whose flag
 				 * is clear is fixed by the tour, and its control in the map generator
-				 * and game option dialogs is greyed out.
+				 * and game option dialogs is grayed out.
 				 */
 				unsigned int UserModTimeTransitions : 1;
 				unsigned int UserModTiberiumCreatures : 1;
@@ -872,16 +872,16 @@ namespace WorldDominationTour
 			class Anim : public MSAnim {
 				public:
 					Anim(Voices *voices);
-					virtual ~Anim(void);
+					virtual ~Anim(void) override;
 
-					virtual void Set_Active(bool active);
-					virtual void Pause(void);
-					virtual void Resume(void);
-					virtual bool Advance(Surface * surface, Rect & rect);
-					virtual void Redraw(Surface * surface, Rect const * rect=NULL);
-					virtual Rect Get_Rect(void) const;
-					virtual bool Has_Finished(void) const;
-					virtual void Restore(Rect const & rect);
+					virtual void Set_Active(bool active) override;
+					virtual void Pause(void) override;
+					virtual void Resume(void) override;
+					virtual bool Advance(Surface * surface, Rect & rect) override;
+					virtual void Redraw(Surface * surface, Rect const * rect=NULL) override;
+					virtual Rect Get_Rect(void) const override;
+					virtual bool Has_Finished(void) const override;
+					virtual void Restore(Rect const & rect) override;
 
 				public:
 					/*
@@ -1036,7 +1036,7 @@ namespace WorldDominationTour
 
 		public:
 			Selection(Campaign *campaign, bool vq_anim);
-			~Selection(void);
+			~Selection(void) override;
 
 			void Set_Long_Description(void);
 			Territory * Pick_Territory(void);
@@ -1151,9 +1151,6 @@ namespace WorldDominationTour
 			 * relative to it before the click map is asked which territory they fall on.
 			 */
 			Point2D MapOrigin;
-
-			/// Unused
-			ConvertClass * RegionDrawer;
 
 			/*
 			 * This is the palette the territory overlays are drawn through, taken from the

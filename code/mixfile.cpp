@@ -43,8 +43,6 @@
 
 #include "always.h"
 
-#include <cstdio>
-
 #include "mixfile.h"
 
 #include "bsearch.h"
@@ -122,7 +120,6 @@ MixFileClass::MixFileClass(char const * filename, PKey const * key) :
 {
 	CCFileClass file(filename);		// Working file object.
 	Filename = strdup(file.File_Name());
-	OPENTS_IF_IO_TRACE fprintf(stderr, "[PORTMIX] ENTER %s\n", filename);
 	FileStraw fstraw(file);
 	PKStraw pstraw(PKStraw::DECRYPT, CryptRandom);
 	Straw * straw = &fstraw;
@@ -168,19 +165,13 @@ MixFileClass::MixFileClass(char const * filename, PKey const * key) :
 
 	Count = fileheader.count;
 	DataSize = fileheader.size;
-	OPENTS_IF_IO_TRACE fprintf(stderr, "[PORTMIX] HDR %s avail=%d ext=%d enc=%d dig=%d count=%d size=%d\n",
-		filename, (int)file.Is_Available(), (int)(alternate.First == 0),
-		(int)IsEncrypted, (int)IsDigest, (int)Count, (int)DataSize);
 //BGMono_Printf("Mixfileclass %s DataSize: %08x   \n",filename,DataSize);Get_Key();
 	/*
 	**	Load up the offset control array. If RAM is exhausted, then the mixfile is invalid.
 	*/
 	HeaderBuffer = new SubBlock [Count];
 	if (HeaderBuffer == NULL) return;
-	int indexgot = straw->Get(HeaderBuffer, Count * sizeof(SubBlock));
-	OPENTS_IF_IO_TRACE fprintf(stderr, "[PORTMIX] IDXOK %s got=%d want=%d firstcrc=%08X\n",
-		filename, indexgot, (int)(Count * sizeof(SubBlock)),
-		Count > 0 ? (unsigned)HeaderBuffer[0].CRC : 0u);
+	straw->Get(HeaderBuffer, Count * sizeof(SubBlock));
 
 	/*
 	**	The start of the embedded mixfile data will be at the current file offset.
@@ -188,17 +179,48 @@ MixFileClass::MixFileClass(char const * filename, PKey const * key) :
 	**	header was cleverly written with just the sufficient number of padding bytes so
 	**	that this condition would be true.
 	*/
-	int seekpos = file.Seek(0, SEEK_CUR);
-	OPENTS_IF_IO_TRACE fprintf(stderr, "[PORTMIX] SEEK %s pos=%d biasstart=%d\n",
-		filename, seekpos, (int)file.BiasStart);
-	DataStart = seekpos + file.BiasStart;
-	OPENTS_IF_IO_TRACE fprintf(stderr, "[PORTMIX] %s count=%d size=%d enc=%d dig=%d datastart=%d bias=%d\n",
-		Filename, (int)Count, (int)DataSize, (int)IsEncrypted, (int)IsDigest,
-		(int)DataStart, (int)file.BiasStart);
+	DataStart = file.Seek(0, SEEK_CUR) + file.BiasStart;
+//	DataStart = file.Seek(0, SEEK_CUR);
 
 	/*
 	**	Attach to list of mixfiles.
 	*/
+	List.Add_Tail(this);
+}
+
+
+/// <summary>
+/// Moves this mixfile to be searched right after anchor, or before every other mixfile when
+/// anchor is NULL. A non-NULL anchor must be another mixfile that is being searched. A mixfile
+/// that failed to open stays out of the search.
+/// </summary>
+void MixFileClass::Search_After(MixFileClass * anchor)
+{
+	assert(anchor == NULL || (anchor != this && anchor->Is_Valid()));
+
+	if (!Is_Valid()) {
+		return;
+	}
+
+	if (anchor != NULL) {
+		anchor->Link(this);
+	} else {
+		List.Add_Head(this);
+	}
+}
+
+
+/// <summary>
+/// Moves this mixfile to be searched after every other mixfile. A mixfile that failed to open
+/// stays out of the search.
+/// </summary>
+void MixFileClass::Search_Last(void)
+{
+	if (!Is_Valid()) {
+		return;
+	}
+
+	Unlink();
 	List.Add_Tail(this);
 }
 
@@ -446,8 +468,6 @@ bool MixFileClass::Cache(Buffer const * buffer)
 		**	does not equal that requested, then this indicates a serious error.
 		*/
 		int actual = straw->Get(Data, DataSize);
-		OPENTS_IF_IO_TRACE fprintf(stderr, "[PORTMIX] CACHEREAD %s actual=%d want=%d datastart=%d bias=%d\n",
-			Filename, actual, (int)DataSize, (int)DataStart, (int)file.BiasStart);
 		if (actual != DataSize) {
 			delete [] Data;
 			Data = NULL;
@@ -464,22 +484,7 @@ bool MixFileClass::Cache(Buffer const * buffer)
 			char digest1[20];
 			char digest2[20];
 			sha.Result(digest2);
-			int dgot = fstraw.Get(digest1, sizeof(digest1));
-			int same = (memcmp(digest1, digest2, sizeof(digest1)) == 0);
-			OPENTS_IF_IO_TRACE fprintf(stderr, "[PORTMIX] CACHEDIG %s dgot=%d same=%d\n"
-				"   computed=%02X%02X%02X%02X%02X%02X%02X%02X%02X%02X%02X%02X%02X%02X%02X%02X%02X%02X%02X%02X\n"
-				"   stored  =%02X%02X%02X%02X%02X%02X%02X%02X%02X%02X%02X%02X%02X%02X%02X%02X%02X%02X%02X%02X\n",
-				Filename, dgot, same,
-				(unsigned char)digest2[0], (unsigned char)digest2[1], (unsigned char)digest2[2], (unsigned char)digest2[3],
-				(unsigned char)digest2[4], (unsigned char)digest2[5], (unsigned char)digest2[6], (unsigned char)digest2[7],
-				(unsigned char)digest2[8], (unsigned char)digest2[9], (unsigned char)digest2[10], (unsigned char)digest2[11],
-				(unsigned char)digest2[12], (unsigned char)digest2[13], (unsigned char)digest2[14], (unsigned char)digest2[15],
-				(unsigned char)digest2[16], (unsigned char)digest2[17], (unsigned char)digest2[18], (unsigned char)digest2[19],
-				(unsigned char)digest1[0], (unsigned char)digest1[1], (unsigned char)digest1[2], (unsigned char)digest1[3],
-				(unsigned char)digest1[4], (unsigned char)digest1[5], (unsigned char)digest1[6], (unsigned char)digest1[7],
-				(unsigned char)digest1[8], (unsigned char)digest1[9], (unsigned char)digest1[10], (unsigned char)digest1[11],
-				(unsigned char)digest1[12], (unsigned char)digest1[13], (unsigned char)digest1[14], (unsigned char)digest1[15],
-				(unsigned char)digest1[16], (unsigned char)digest1[17], (unsigned char)digest1[18], (unsigned char)digest1[19]);
+			fstraw.Get(digest1, sizeof(digest1));
 			if (memcmp(digest1, digest2, sizeof(digest1)) != 0) {
 				delete [] Data;
 				Data = NULL;
@@ -563,19 +568,12 @@ bool MixFileClass::Offset(char const * filename, void ** realptr, MixFileClass *
 	/*
 	**	Create the key block that will be used to binary search for the file.
 	*/
-	/*
-	**	The name CRC is defined over the upper case name. `filename` is a
-	**	caller-owned const string and is very often a literal, which lives in
-	**	read-only memory, so the folding has to happen in a local buffer rather
-	**	than in place. Uppercasing in place also silently rewrote the caller's
-	**	string, which is not something a lookup should do.
-	*/
-	char upper[_MAX_PATH];
-	strncpy(upper, filename, sizeof(upper));
-	upper[sizeof(upper) - 1] = '\0';
-	strupr(upper);
 
-	int crc = (CRCEngine()(upper, (int)strlen(upper)));
+	/// Can't call strupr on a const string.
+	char filename_upper[_MAX_PATH];
+	strcpy(filename_upper, filename);
+	strupr(filename_upper);
+	int crc = (CRCEngine()(filename_upper, strlen(filename_upper))); //Calculate_CRC(strupr((char *)filename), strlen(filename));
 
 	SubBlock key;
 	key.CRC = crc;
@@ -618,103 +616,4 @@ bool MixFileClass::Offset(char const * filename, void ** realptr, MixFileClass *
 	*/
 	assert(1);//BG
 	return(false);
-}
-
-
-/***********************************************************************************************
- * MixFileClass::Read_Member -- copy bytes of a member out of a mixfile.                        *
- *                                                                                             *
- *    Works whether the mixfile is held in RAM (Data != NULL) or only on disk: in the latter    *
- *    case the member is read straight from the mixfile via the exposed filename.                *
- ***********************************************************************************************/
-int MixFileClass::Read_Member(int index, char * buffer, int length) const
-{
-	if (index < 0 || index >= Count || buffer == NULL || length <= 0) {
-		return(0);
-	}
-
-	SubBlock const & block = HeaderBuffer[index];
-	int toread = block.Size < length ? block.Size : length;
-	if (toread <= 0) {
-		return(0);
-	}
-
-	if (Data != NULL) {
-		memcpy(buffer, (char const *)Data + block.Offset, toread);
-		return(toread);
-	}
-
-	/*
-	**	Not cached: the member data is plaintext within the mixfile, starting at
-	**	DataStart + block.Offset. The (possibly encrypted) header does not reach here.
-	*/
-	CCFileClass file(Filename);
-	if (!file.Open(FileClass::READ)) {
-		return(0);
-	}
-	file.Seek(DataStart + block.Offset);
-	int got = file.Read(buffer, toread);
-	file.Close();
-	return(got);
-}
-
-
-/***********************************************************************************************
- * MixFileClass::Find_Member_Containing -- find a member by content across loaded mixfiles.     *
- *                                                                                             *
- *    Tiberian Sun 2.03 packs the multiplayer scenario index the engine reads as "MISSIONS.PKT"  *
- *    inside EXPAND01.MIX under a different member name (and EXPAND01.MIX is not cached in RAM  *
- *    by the engine), so a name lookup never matches. This scans the bytes of every loaded        *
- *    mixfile member for the supplied magic (e.g. "[MultiMaps]") and returns a copy of the first  *
- *    hit so the scenario list can still be built.                                               *
- *                                                                                             *
- * INPUT:   magic      -- Byte sequence to locate.                                              *
- *          magic_len  -- Length of magic.                                                      *
- *          out_size   -- Receives the matching member's size on success.                        *
- *                                                                                             *
- * OUTPUT:  char*; Heap-allocated copy of the matching member (caller delete[]s it), or NULL.    *
- ***********************************************************************************************/
-char * MixFileClass::Find_Member_Containing(char const * magic, int magic_len, int * out_size)
-{
-	if (magic == NULL || magic_len <= 0 || out_size == NULL) {
-		return(NULL);
-	}
-	*out_size = 0;
-
-	char probe[8192];
-
-	MixFileClass * ptr = List.First();
-	while (ptr->Is_Valid()) {
-		if (ptr->HeaderBuffer != NULL && ptr->Count > 0) {
-			for (int i = 0; i < ptr->Count; i++) {
-				/*
-				**	The marker lives near the top of an INI index, so only the leading bytes
-				**	need scanning. This keeps the movie mixfiles (hundreds of MB) out of play.
-				*/
-				int scan = ptr->HeaderBuffer[i].Size;
-				if (scan > (int)sizeof(probe)) scan = (int)sizeof(probe);
-				if (scan < magic_len) continue;
-
-				int got = ptr->Read_Member(i, probe, scan);
-				if (got < magic_len) continue;
-
-				bool found = false;
-				for (int j = 0; j + magic_len <= got; j++) {
-					if (memcmp(probe + j, magic, magic_len) == 0) {
-						found = true;
-						break;
-					}
-				}
-				if (found) {
-					int size = ptr->HeaderBuffer[i].Size;
-					char * copy = new char[size];
-					int full = ptr->Read_Member(i, copy, size);
-					*out_size = full > 0 ? full : size;
-					return(copy);
-				}
-			}
-		}
-		ptr = ptr->Next();
-	}
-	return(NULL);
 }

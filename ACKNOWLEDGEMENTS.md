@@ -4,22 +4,6 @@ OpenTS follows years of community research, reconstruction, engineering, and
 testing. This page honors the people, projects, and communities whose earlier
 work made OpenTS possible.
 
-> **This repository is a derivative work.** It is a port of
-> [OpenTS](https://github.com/OpenTS-Developers/OpenTS) to Apple Silicon, and
-> the project it derives from is the work of the people listed below. Upstream's
-> acknowledgements are kept here unchanged, because this port would not exist
-> without them; the Apple Silicon work is credited at the end. Upstream's
-> original acknowledgements are also preserved verbatim at
-> [docs/UPSTREAM_ACKNOWLEDGEMENTS.md](docs/UPSTREAM_ACKNOWLEDGEMENTS.md).
-
-## Upstream project
-
-- [OpenTS](https://github.com/OpenTS-Developers/OpenTS) — the community
-  reconstruction this port is based on, and the source of the engine, the
-  reverse-engineering work, and the reconstruction of the campaign data. Every
-  part of this repository that is not listed under *Apple Silicon port* below is
-  theirs.
-
 ## Project leads
 
 - [ZivDero](https://github.com/ZivDero) — project co-lead and developer
@@ -66,24 +50,6 @@ change record credits the author where possible.
 
 - [Kerbiter](https://github.com/Metadorius) — the OpenTS logo
 - [tomsons26](https://github.com/tomsons26) — the OpenTS icon
-
-The Apple Silicon port reuses the OpenTS logo and icon as upstream's assets. The
-port's own application icon, in `tools/macos-app/`, was drawn for this repository
-and is not a work of theirs.
-
-## Apple Silicon port
-
-The macOS/arm64 port — the Win32 platform shim, the Cocoa window backend, the
-Metal rendering work, and the `OpenTS.app` bundle — is derivative work released
-under the same GPL-3.0-or-later license as OpenTS.
-
-It also rests on the work of:
-
-- **[bgfx](https://github.com/bkaradzic/bgfx)** — the renderer, through
-  `thirdparty/bgfx.cmake`, carrying the Metal backend this port runs on.
-- **[Cocoa](https://developer.apple.com/documentation/cocoa)** — the window and
-  input layer behind `code/port/portwindow/`.
-- The OpenTS developers, for the engine this port exists to run.
 
 ## Communities
 

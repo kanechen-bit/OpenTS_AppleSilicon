@@ -7,7 +7,6 @@
  * See LICENSE.md for applicable additional terms and warranty disclaimers.
  ******************************************************************************/
 
-#define INCLUDE_COM
 #include "always.h"
 
 #include "ptype.h"
@@ -197,8 +196,24 @@ void ParticleTypeClass::Compute_CRC(CRCEngine & crc) const
 {
 	BASECLASS::Compute_CRC(crc);
 
+	crc(NextParticleOffset.X);
+	crc(NextParticleOffset.Y);
+	crc(NextParticleOffset.Z);
+	crc(XVelocity);
+	crc(YVelocity);
+	crc(MinZVelocity);
+	crc(ZVelocityRange);
+	crc(ColorSpeed);
+	crc(ColorList.Count());
+	crc(StartColor1.Get_Red());
+	crc(StartColor1.Get_Green());
+	crc(StartColor1.Get_Blue());
+	crc(StartColor2.Get_Red());
+	crc(StartColor2.Get_Green());
+	crc(StartColor2.Get_Blue());
 	crc(MaxDC);
 	crc(MaxEC);
+	if (Warhead != NULL) crc(Warhead->Fetch_ID());
 	crc(Damage);
 	crc(StartFrame);
 	crc(NumLoopFrames);
@@ -211,27 +226,18 @@ void ParticleTypeClass::Compute_CRC(CRCEngine & crc) const
 	crc(EndStateAI);
 	crc(StartStateAI);
 	crc(StateAIAdvance);
+	crc(FinalDamageState);
 	crc(Translucent25State);
 	crc(Translucent50State);
 	crc(IsNormalized);
 	crc(NextParticle);
 	crc(BehavesLike);
-	crc(ColorSpeed);
 }
 
 
-/// <summary>
-/// Fetches the class identifier of this object.
-/// The save game system uses this identifier to know which kind of object to build
-/// when the stream is read back in.
-/// </summary>
-/// <param name="retval">Pointer to the location to store the class identifier.</param>
-/// <returns>Returns with S_OK, or E_POINTER if no storage location was supplied.</returns>
-HRESULT STDMETHODCALLTYPE ParticleTypeClass::GetClassID(CLSID * retval)
+ClassID ParticleTypeClass::Class_ID(void) const
 {
-	if (retval == NULL) return(E_POINTER);
-	*retval = CLSID_ParticleTypeClass;
-	return(S_OK);
+	return(ClassID_ParticleTypeClass);
 }
 
 

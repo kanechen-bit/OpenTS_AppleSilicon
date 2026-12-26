@@ -6,6 +6,12 @@ when_omitted:
   kind: value
   value: "1"
 ---
-The frame of the run to draw is the wreck's death counter divided by this figure, so the run takes `DeathFrames × DeathFrameRate` game frames to play through — 15 game frames to the second. Once it has played through, the last frame is held until the counter passes [`MaxDeathCounter`](/keys/maxdeathcounter/) and the wreck explodes, so a run that finishes early leaves the wreck sitting on its final frame for the rest of its time. The count is kept in a single signed byte, so `256` stores as zero and any figure above `127` stores as a negative number.
+Higher values play the wreck animation more slowly. The whole [`DeathFrames`](/keys/deathframes/) run takes about `DeathFrames × DeathFrameRate` game frames, at 15 game frames to the second.
 
-A figure below `1` is raised to `1` as the section is read, so `DeathFrameRate=0` and negative figures all hold each frame for one game frame.
+[`MaxDeathCounter`](/keys/maxdeathcounter/) sets when the wreck explodes, counted in game frames from its destruction. If the run finishes first, the wreck holds its last frame until then. If `MaxDeathCounter` is reached first, the wreck explodes partway through the run.
+
+Keep the value between `1` and `127`. The engine stores it in a single signed byte and then raises anything below `1` to `1`:
+
+- `0` and negative values down to `-128` hold each frame for one game frame.
+- Values from `128` to `256` wrap to zero or a negative number, so they also hold each frame for one game frame. `DeathFrameRate=200`, for example, plays at full speed, not slowly.
+- Larger values wrap around again: `300` acts as `44`.

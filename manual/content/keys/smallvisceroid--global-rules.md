@@ -8,8 +8,22 @@ when_omitted:
   value: none
 ---
 
-The named UnitType is the creature Tiberium leaves behind, and it is created for the Neutral house rather than for whoever owned the victim. Two deaths reach it, both only while the scenario declares [`TiberiumDeathToVisceroid=yes`](/keys/tiberiumdeathtovisceroid/): an infantryman killed by the Tiberium under its feet, and any object killed by a damaging particle. In each case the new creature appears on the cell the death happened in, and is left uncreated if a vehicle already occupies that cell.
+The named UnitType is the creature that Tiberium deaths leave behind. It belongs to the Neutral house, whoever owned the victim. It appears after either of two deaths, unless the scenario sets [`TiberiumDeathToVisceroid=no`](/keys/tiberiumdeathtovisceroid/):
 
-[Damage](/systems/tiberium/#damage) covers the hit that produces the first of those deaths.
+- an infantryman killed by the Tiberium in its cell ([Damage](/systems/tiberium/#damage) covers that hit);
+- any object killed by the damage a gas particle ([`BehavesLike=Gas`](/keys/behaveslike/#scope-particletype)) deals to its cell.
 
-The name here does not have to belong to a declared UnitType. A name that matches nothing does not resolve to no type; a UnitType of that name is brought into existence instead, configured by a section of the same name if the rules go on to supply one and left blank if they do not. The literals `none` and `<none>` are the exception: those do resolve to no type.
+The creature appears in the cell where the death happened. No creature appears in a cell that a vehicle occupies or is moving into.
+
+:::caution[Name a type or turn the deaths off]
+If no type is named here, the first qualifying death crashes the game in any scenario that does not set `TiberiumDeathToVisceroid=no`.
+:::
+
+```ini title="rules.ini"
+[General]
+SmallVisceroid=VISC_SML  ; the UnitType the shipped rules name
+```
+
+Naming a type here does not make it behave like a visceroid. Merging, wandering and the creature artwork come from [`SmallVisceroid=yes`](/keys/smallvisceroid/#scope-unittype) in that type's own section. Without it, the spawned type is an ordinary vehicle.
+
+The name does not have to match a declared UnitType. A name that matches no type creates a UnitType of that name, which reads its statistics from a section of the same name and stays blank if the rules have none. Only `none` and `<none>` select no type.

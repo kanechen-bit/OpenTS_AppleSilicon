@@ -7,15 +7,17 @@ when_omitted:
   value: "no"
 ---
 
-The setting lives in a mission's own section and is read from the mission the object is currently in.
+`Paralyzed` is set in a mission's section and applies to every object while it is on that mission.
 
 ```ini title="rules.ini"
-[Sticky]
+[Sticky]      ; the section of the Sticky mission
 Paralyzed=yes
 ```
 
-A soldier, or a vehicle carrying a first-slot weapon, that finishes its orders — no target left, nowhere left to go — normally falls back to a guard mission of its own accord. With this set, that fallback is abandoned and the object stays on the mission it is already in. A vehicle with no weapon never reaches the test: the same routine sends it down its own branch, to harvesting, to unloading or to guard, whatever the mission says. Guard and Area Guard reach the same outcome without the flag, so it matters on the missions that are neither.
+A soldier, or a vehicle with a weapon in its first weapon slot, normally switches to a guard mission when it has no target and no destination left. If its current mission sets `Paralyzed=yes`, it stays on that mission instead. An object on Guard, Area Guard or Patrol stays on that mission anyway, so the setting matters only for other missions.
 
-A vehicle also refuses to scatter while on such a mission, but only partly: the refusal is tested *after* the branch that handles a scatter with no threat coordinate, so a vehicle told to get out of the way of nothing in particular still picks a nearby cell and moves to it. Infantry never test the flag when scattering at all, and neither do aircraft.
+Vehicles with `Harvester=yes` or `Weeder=yes`, and vehicles without a weapon, ignore the setting. When they run out of orders, they switch to harvesting, unloading or guard under the same conditions as on a mission without the setting.
 
-Despite the name, nothing else immobilizes the object. A player order, a team script or an override mission moves it as usual.
+A vehicle on a `Paralyzed=yes` mission does not scatter away from a threat. A scatter with no threat to move away from, such as the player's scatter command, still sends it to a nearby cell. Infantry ignore the setting when they scatter.
+
+Despite its name, the setting does not stop the object from moving. A player order, a team script or an override mission moves it as usual.

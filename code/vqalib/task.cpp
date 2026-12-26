@@ -62,21 +62,6 @@
 #include "lcw.h"
 #include "vqadebug.h"
 
-// OpenTS diag probe (temporary, remove before clean build):
-extern void Movie_Diag(char const * fmt, ...);
-
-#if defined(__clang__)
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Wshorten-64-to-32"
-// OpenTS 64-bit port note: every -Wshorten-64-to-32 site in this translation
-// unit was individually reviewed. All values are bounded by the VQA format -
-// frame counts fit in int, image strides are bufwidth*4, and file offsets/sizes
-// are < 2 GB - and the single pointer-difference offset is self-correcting under
-// the codebase's consistent (int)(long)pointer truncation. No value can exceed
-// INT_MAX / 2^32, so the implicit conversions are lossless. See
-// OpenTS-Phase0-64bit-Audit.md, "VQALib codec triage".
-#endif
-
 
 long VQA_ResetLastFrameNum(VQAHandle *vqa);
 void VQA_DispatchFrameChunks(VQAHandleP *vqap, long frame);
@@ -114,8 +99,8 @@ long Load_CLIP(VQAHandleP *vqap, unsigned long iffsize);
 long Load_MFCI(VQAHandleP *vqap);
 long Load_MSCI(VQAHandleP *vqap);
 
-long __cdecl VQA_Memory_Handler(VQAHandle *vqa, long action, void *buffer, long nbytes);
-long __cdecl Disk_VQA_Stream_Handler(VQAHandle *vqa, long action, void *buffer, long nbytes);
+intptr_t __cdecl VQA_Memory_Handler(VQAHandle *vqa, long action, void *buffer, long nbytes);
+intptr_t __cdecl Disk_VQA_Stream_Handler(VQAHandle *vqa, long action, void *buffer, long nbytes);
 
 long VQA_LargestLoop(VQAHandleP *vqap, long);
 
@@ -237,12 +222,10 @@ long VQA_Open(char const *filename, VQAConfig *_config, VQAHandle **handle)
 
 	/* Open the file. */
 	if (config->StreamHandler(vqa, VQACMD_OPEN, (void *)filename, 0)) {
-		Movie_Diag("VQAOPEN: StreamHandler OPEN failed -> VQAERR_OPEN\n");
 		config->MemoryHandler(vqa, VQAMEM_UNLOCK, vqa, sizeof(VQAHandleP));
 		config->MemoryHandler(vqa, VQAMEM_FREE, vqa, NULL);
 		return(VQAERR_OPEN);
 	}
-	Movie_Diag("VQAOPEN: opened ok, sizeof(ChunkHeader)=%d\n", (int)sizeof(chunk));
 
 	int pos = strlen(filename) - 31;
 	if (pos < 0) pos = 0;
@@ -250,36 +233,24 @@ long VQA_Open(char const *filename, VQAConfig *_config, VQAHandle **handle)
 
 	/* Read the file ID & Size */
 	if (config->StreamHandler(vqa, VQACMD_READ, &chunk, sizeof(chunk))) {
-		Movie_Diag("VQAOPEN: FORM chunk read failed -> VQAERR_READ\n");
 		VQA_Close(vqa);
 		return(VQAERR_READ);
 	}
-	Movie_Diag("VQAOPEN: first chunk id='%c%c%c%c' (0x%08X expect 0x%08X) size=%u\n",
-		(int)(chunk.id & 0xff), (int)((chunk.id >> 8) & 0xff),
-		(int)((chunk.id >> 16) & 0xff), (int)((chunk.id >> 24) & 0xff),
-		(unsigned)chunk.id, (unsigned)ID_FORM, (unsigned)chunk.size);
 
 	/* Verify an IFF FORM */
 	if ((chunk.id != ID_FORM) || (chunk.size == 0)) {
-		Movie_Diag("VQAOPEN: not FORM -> VQAERR_NOTVQA\n");
 		VQA_Close(vqa);
 		return(VQAERR_NOTVQA);
 	}
 
 	/* Read in WVQA ID */
 	if (config->StreamHandler(vqa, VQACMD_READ, &chunk, sizeof(chunk.id))) {
-		Movie_Diag("VQAOPEN: WVQA read failed -> VQAERR_READ\n");
 		VQA_Close(vqa);
 		return(VQAERR_READ);
 	}
-	Movie_Diag("VQAOPEN: sub id='%c%c%c%c' (0x%08X expect 0x%08X)\n",
-		(int)(chunk.id & 0xff), (int)((chunk.id >> 8) & 0xff),
-		(int)((chunk.id >> 16) & 0xff), (int)((chunk.id >> 24) & 0xff),
-		(unsigned)chunk.id, (unsigned)ID_WVQA);
 
 	/* Verify VQA */
 	if (chunk.id != ID_WVQA) {
-		Movie_Diag("VQAOPEN: not WVQA -> VQAERR_NOTVQA\n");
 		VQA_Close(vqa);
 		return(VQAERR_NOTVQA);
 	}
@@ -291,16 +262,11 @@ long VQA_Open(char const *filename, VQAConfig *_config, VQAHandle **handle)
 
 	while (!done) {
 		if (config->StreamHandler(vqa, VQACMD_READ, &chunk, sizeof(chunk))) {
-			Movie_Diag("VQAOPEN: pre-frame chunk READ failed -> VQAERR_READ\n");
 			VQA_Close(vqa);
 			return(VQAERR_READ);
 		}
 
 		chunk.size = REVERSE_LONG(chunk.size);
-		Movie_Diag("VQAOPEN: loop chunk id='%c%c%c%c' size=%u\n",
-			(int)(chunk.id & 0xff), (int)((chunk.id >> 8) & 0xff),
-			(int)((chunk.id >> 16) & 0xff), (int)((chunk.id >> 24) & 0xff),
-			(unsigned)chunk.size);
 
 		switch (chunk.id) {
 
@@ -608,14 +574,7 @@ long VQA_Open(char const *filename, VQAConfig *_config, VQAHandle **handle)
 			VQALoopInfo *info = &vqap->LoopInfo;
 			if (info->Header.Count > 0) {
 				long cached;
-				/*
-				**	VQACMD_SIZE fills a 32-bit count -- that is what the stream handlers
-				**	write, and what the loader's own `int fsize` expects. Declaring this
-				**	as `long` worked on Win32, where long and int are both 32 bits, but
-				**	under LP64 it left the upper half unwritten and this compared against
-				**	garbage.
-				*/
-				int size;
+				long size;
 				if (config->StreamHandler(vqa, VQACMD_SIZE, &size, 0) != 0) {
 					size = 0;
 				}
@@ -1721,11 +1680,11 @@ long User_Update(VQAHandle *vqa)
 
 	if (config->EventHandler != NULL) {
 		if (curframe->Flags & VQAFRMF_LOOPED) {
-			config->EventHandler((VQAHandle *)vqap, VQAEVENT_LOOPED, (void *)curframe->FrameNum, vqap->LoopID);
+			config->EventHandler((VQAHandle *)vqap, VQAEVENT_LOOPED, (void *)(intptr_t)curframe->FrameNum, vqap->LoopID);
 			curframe->Flags &= ~VQAFRMF_LOOPED;
 		}
 		if (curframe->Flags & VQAFRMF_LOOPJMP) {
-			config->EventHandler((VQAHandle *)vqap, VQAEVENT_LOOPJUMP, (void *)curframe->FrameNum, vqap->LoopID);
+			config->EventHandler((VQAHandle *)vqap, VQAEVENT_LOOPJUMP, (void *)(intptr_t)curframe->FrameNum, vqap->LoopID);
 			curframe->Flags &= ~VQAFRMF_LOOPJMP;
 		}
 		if (curframe->Flags & VQAFRMF_CHUNKS) {
@@ -1824,6 +1783,6 @@ long VQA_LargestLoop(VQAHandleP *vqap, long streamsize)
 	}
 	return(largest);
 }
-#if defined(__clang__)
-#pragma clang diagnostic pop
-#endif
+
+
+

@@ -9,10 +9,8 @@ targets:
 credit: [ZivDero, AlexB, dkeeton, CCHyper]
 ---
 
-The Guard command now orders a selected harvester or weeder to harvest, unless it is unloading at
-the time; an unarmed harvester used to ignore the key. Every other selected object that can move
-and fire guards the area around the spot it stands on when the key is pressed, rather than around
-the cell it was heading for, so a unit on the move stops instead of finishing its trip first.
+The Guard command now sends a selected harvester or weeder back to harvesting, unless it is unloading. An unarmed harvester used to ignore the key, and an armed one guarded like any other armed unit.
 
-AlexB and CCHyper are credited for the harvester behaviour in ts-patches and Vinifera, and
-dkeeton for the ts-patches change that holds units in place.
+Every other selected object that can move and fire now guards the area around the spot where it stands when the key is pressed. It used to guard around the cell it was heading for, so a moving unit finished its trip before guarding.
+
+AlexB and CCHyper are credited for the harvester behavior in ts-patches and Vinifera, and dkeeton for the ts-patches change that holds units in place.

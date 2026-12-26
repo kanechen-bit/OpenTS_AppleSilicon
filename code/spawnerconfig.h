@@ -17,17 +17,28 @@
 
 class INIClass;
 
+namespace Launch {
+	struct FaultSite;
+}
+
+namespace Launch::Message {
+	struct Request;
+	struct Network;
+	struct Session;
+}
+
+namespace Spawner {
+	class Config;
+}
+
 
 /*
  * What a client asked the game to launch. The file's spelling, defaults and shape belong to
  * the CnCNet client; reading cannot fail, and the result is judged at the launch.
  */
-class SpawnerConfigClass
+class Spawner::Config
 {
 	public:
-
-		// Counts changes to what the game makes of a launch file, never the file's own vocabulary.
-		static constexpr int SCHEMA_VERSION = 1;
 
 		// One seat per house a match may hold, and the fifty scenario flags the engine keeps.
 		static constexpr int SLOT_COUNT = 8;
@@ -41,7 +52,7 @@ class SpawnerConfigClass
 			Resume,
 		};
 
-		// A file marks a seat human by writing a section for it; an unwritten one is a computer.
+		// A seat is human when the file writes a section for it; otherwise AIPlayers decides.
 		enum class OccupancyType {
 			Empty,
 			Human,
@@ -54,6 +65,7 @@ class SpawnerConfigClass
 		 */
 		struct SlotType {
 			OccupancyType Occupancy = OccupancyType::Empty;
+			int FilePosition = -1;
 			std::string Name;
 			int Color = -1;
 			int Country = -1;
@@ -67,19 +79,19 @@ class SpawnerConfigClass
 
 		void Read_INI(INIClass const & ini);
 		LaunchType Launch_Type(void) const;
-		int Session_Identity_CRC(void) const;
 
-		// The rules' tables are handed in, so a reading can be judged without the game running.
-		bool Is_Playable(int countries, int colors, std::string & fault) const;
+		bool Is_Launchable(std::string & fault) const;
+		std::string Describe_Fault(Launch::FaultSite const & site, std::string const & text) const;
 
 		static int Playable_Handicap(int asked);
+		std::string Computer_Name(SlotType const & slot) const;
+
+		void To_Request(Launch::Message::Request & request) const;
 
 		// What kind of game to start.
 		bool IsCampaign = false;
 		bool IsHost = false;
 		int CampaignID = -1;
-		int Tournament = 0;
-		int GameID = 0;
 
 		// The scenario and the saved game.
 		std::string ScenarioName = "spawnmap.ini";
@@ -112,6 +124,12 @@ class SpawnerConfigClass
 		bool Firestorm = true;
 		int CampaignDifficulty = 1;
 		int CampaignCDifficulty = 1;
+		bool CoachMode = false;
+		bool AutoSurrender = true;
+		bool AttackNeutralUnits = false;
+		bool ScrapMetal = false;
+		bool SharedControl = false;
+		bool PlayMoviesInMultiplayer = false;
 		std::array<bool, GLOBAL_FLAG_COUNT> GlobalFlags = {};
 
 		// Where the machines reach one another, settled by whatever service arranged the match.
@@ -120,8 +138,7 @@ class SpawnerConfigClass
 		std::string TunnelAddress = "0.0.0.0";
 		int TunnelPort = 0;
 
-		// How long this machine waits on another, in game ticks. A value outside the bounds is
-		// brought within them.
+		// How long this machine waits on another, in 16 ms ticks, clamped to these bounds.
 		static constexpr int TIMEOUT_MIN = 60;
 		static constexpr int TIMEOUT_MAX = 36000;
 		int ConnTimeout = 3600;
@@ -130,17 +147,16 @@ class SpawnerConfigClass
 		// What a player is shown.
 		bool QuickMatch = false;
 		bool SkipScoreScreen = false;
-		bool WriteStatistics = false;
 		bool AINamesByDifficulty = false;
-		bool CoachMode = false;
-		bool AutoSurrender = true;
-		bool AttackNeutralUnits = false;
-		bool ScrapMetal = false;
-		bool PlayMoviesInMultiplayer = false;
 		std::string CustomLoadScreen;
 		int CustomLoadScreenX = 0;
 		int CustomLoadScreenY = 0;
 		std::string DifficultyName;
+
+		// The results file a ladder client collects once the game exits.
+		bool WriteStatistics = false;
+		int GameID = 0;
+		std::string MapHash;
 
 		// The match's seats, and where in them the machine reading the file sits.
 		std::array<SlotType, SLOT_COUNT> Slots;
@@ -150,4 +166,6 @@ class SpawnerConfigClass
 	private:
 
 		void Read_Slots(INIClass const & ini);
+		void To_Session(Launch::Message::Session & session) const;
+		void To_Network(Launch::Message::Network & network) const;
 };

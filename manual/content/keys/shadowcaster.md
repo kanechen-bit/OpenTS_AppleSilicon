@@ -7,9 +7,29 @@ when_omitted:
   value: "no"
 ---
 
-A set carrying the flag registers the index of its first tile in a table of shadow-casting sets, and its tiles are marked as casters — but only if [`ShadowTiles`](/keys/shadowtiles/) also gives a non-zero figure. Without that, the set takes up a table slot and no tile of it ever casts anything.
+A set with `ShadowCaster=yes` casts cliff shadows only if [`ShadowTiles`](/keys/shadowtiles/) is also non-zero. With `ShadowTiles` at `0`, no tile of the set casts anything, but the set still counts toward the theater's limit of five shadow-casting sets.
 
-What a marked tile draws is not chosen from the artwork of the set. The engine keeps a fixed table of forty shadow descriptions, indexed by a tile's distance from the first tile of the caster set it matched, and each entry names a frame of the shared cell-shadow shape, the sub-tile the shadow belongs on, and where to place it. Only positions 20 through 32 of that table carry a frame, and those same positions carry the list of cells to mark as overshadowed so that they redraw along with the cliff. A tile at any other position is marked as a caster, is asked for a shadow, and draws nothing. The shadow is also drawn only on the sub-tile the entry names, so a cell showing a different sub-tile of the same tile gets none.
+The shadows come from a fixed engine table, not from the set's artwork. A tile's position in the set, counted from 0, selects its entry. Only positions 20 through 32 have a shadow, so the 21st through 33rd tiles are the ones that cast. Each draws one frame of the shared `C_SHADOW.SHP` shape, and only on the cell that shows the sub-tile its entry names. Sub-tiles number a tile's cells row by row, starting from 0 at the top left.
+
+| Position | `C_SHADOW.SHP` frame | Sub-tile |
+| --- | --- | --- |
+| 20 | 1st | 0 |
+| 21 | 1st | 0 |
+| 22 | 2nd | 1 |
+| 23 | 3rd | 1 |
+| 24 | 4th | 1 |
+| 25 | 5th | 0 |
+| 26 | 6th | 0 |
+| 27 | 7th | 1 |
+| 28 | 8th | 0 |
+| 29 | 9th | 0 |
+| 30 | 10th | 1 |
+| 31 | 11th | 1 |
+| 32 | 12th | 0 |
+
+A tile at positions 20 through 32 also shades a fixed group of nearby cells. Infantry and vehicles standing on the ground in those cells are drawn darker.
+
+A flagged set's tiles that are also among the first ten pieces of [`SlopeSetPieces`](/keys/slopesetpieces/) or [`SlopeSetPieces2`](/keys/slopesetpieces2/) take their shadow from a separate slope table instead.
 
 ```ini title="TEMPERAT.INI"
 [TileSet0010]        ; example cliff set
@@ -20,10 +40,10 @@ ShadowCaster=yes
 ShadowTiles=40
 ```
 
-:::danger[A theater may declare only five shadow-casting sets]
-Nothing counts the caster sets a theater declares. A sixth set carrying the flag writes a sixth entry past the end of that five-entry table, into whatever static storage follows it. Nothing ever reads that entry back either — the lookup scans five slots — so a sixth caster set casts no shadow of its own and damages the engine's static data on the way. The count is taken over the whole theater control file, including sets whose `ShadowTiles` figure leaves their tiles casting nothing.
+:::danger[Flag at most five tile sets in a theater]
+The engine has room for five shadow-casting sets. A sixth set with `ShadowCaster=yes` casts no shadow of its own, and registering it overwrites engine memory past the end of that five-set table. Every set with the flag counts, including one whose `ShadowTiles` is `0`.
 :::
 
-:::caution[Caster sets within forty tiles of each other are confused]
-A tile looks itself up by walking the caster table from the first slot and taking the first set it lies within forty tiles of. Where two caster sets are loaded close together, tiles of the later one fall inside that range of the earlier one and are given the earlier set's shadow description instead of their own.
+:::caution[Keep shadow-casting sets at least forty tiles apart]
+A tile takes its shadow from the first shadow-casting set, in set-number order, that starts no more than 39 tiles before it. If a later caster set starts within forty tiles of an earlier one, their positions are counted from the earlier set's first tile, so they get the wrong shadows.
 :::

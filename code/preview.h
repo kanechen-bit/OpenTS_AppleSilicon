@@ -31,7 +31,6 @@ public:
 	bool Read_INI_Preview(char const * filename);
 
 	void Create_Preview(void);
-	void Blit_Preview(HWND window);
 
 	unsigned * Create_Paletted_Preview(int, int & size);
 	void Create_Preview_Surface(char * buffer);
@@ -50,6 +49,7 @@ public:
 		int Width;
 		int Height;
 	};
+	static_assert(sizeof(Header) == 8, "the preview header is 8 bytes on disk");
 
 
 private:

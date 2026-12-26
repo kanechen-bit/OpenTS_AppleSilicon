@@ -5,9 +5,14 @@ label: Random map generation
 see_also: [UseIonStorms, "system:ion-storms"]
 when_omitted:
   kind: context-dependent
-  note: The scenario's current ground darkening truncated to a whole number, because the fallback divides two whole numbers. Any value below 1 yields 0.
+  note: "0, the same as a generated map's ground darkening outside storms, so storms add none."
 ---
 
-Random map generation reads this entry from the hard-coded file `ION.INI`, and only when the seed carries [`UseIonStorms=yes`](/keys/useionstorms/). It replaces the value the generated map was built with, so that file is where a mod sets the storm lighting every generated map will use.
+Random map generation reads this key from the `[Lighting]` section of `ION.INI`, and only for a map whose seed sets [`UseIonStorms=yes`](/keys/useionstorms/). A loose `ION.INI` in the game directory takes precedence over one in a [MIX archive](/formats/mix/). The value applies to every generated map with ion storms.
 
-The fallback cannot carry an ordinary ground value across, so a generated map keeps its ground darkening through a storm only when `ION.INI` states this value outright.
+The value works as [a scenario's `IonGround`](/keys/ionground/#scope-scenarios) does: while a storm runs, it is the fraction of full light subtracted from every cell. A generated map has no ground darkening outside storms, so any value above `0` makes storms darker than clear weather.
+
+```ini title="ION.INI"
+[Lighting]
+IonGround=0  ; the stock file's value: no ground darkening during storms
+```

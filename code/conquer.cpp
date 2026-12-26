@@ -76,8 +76,9 @@
 #include "_theater.h"
 #include "_tooltip.h"
 #include "_wsproto.h"
+#include "airctype.h"
 #include "autosave.h"
-#include "cctooltip.h"
+#include "builtype.h"
 #include "chat.h"
 #include "data.h"
 #include "dbgprint.h"
@@ -88,10 +89,13 @@
 #include "globals.h"
 #include "houstype.h"
 #include "incdec.h"
+#include "infatype.h"
 #include "init.h"
+#include "ion.h"
 #include "ipxmgr.h"
 #include "keyboard.h"
 #include "language/language.h"
+#include "launcher.h"
 #include "loaddlg.h"
 #include "logic.h"
 #include "mainloop.h"
@@ -104,12 +108,12 @@
 #include "netdlg2.h"
 #include "netglobal.h"
 #include "netshare.h"
-#include <cstdio>
 #include "progress.h"
 #include "queue.h"
 #include "rules.h"
 #include "savemgr.h"
 #include "scenario.h"
+#include "sdl/sdlwindow.h"
 #include "session.h"
 #include "sidebar.h"
 #include "sounddlg.h"
@@ -117,6 +121,9 @@
 #include "surface.h"
 #include "tactical.h"
 #include "theme.h"
+#include "ui/screens/diplomacy/uidiplomacy.h"
+#include "uitooltip.h"
+#include "unittype.h"
 #include "voc.h"
 #include "vox.h"
 #include "wsproto.h"
@@ -125,6 +132,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -135,6 +143,7 @@
 #include <io.h>
 #include <share.h>
 #include <span>
+#include <thread>
 
 
 /****************************************
@@ -145,12 +154,6 @@ void Message_Input(KeyNumType &input);
 bool Map_Edit_Loop(void);
 
 void Print_MP_Stats(void);
-
-//
-// Special module globals for recording and playback
-//
-extern int TeamEvent;
-extern int TeamNumber;
 
 
 void conquer_noop(void)
@@ -206,6 +209,7 @@ void Ingame_Menu_Dialog(void)
 			}
 		}
 
+		UI_Diplomacy_Close();
 		Pause_Scenario();
 
 
@@ -274,18 +278,12 @@ void Ingame_Menu_Dialog(void)
 
 				case SDLG_ABORT:
 					switch (Abort_Dialog()) {
-
-						/// cancel
-						case 1:
+						case UI_ABORT_QUIT:
 							Queue_Exit();
 							SpecialDialog = SDLG_NONE;
 							break;
 
-						case 2:
-							break;
-
-						// abort
-						case 3:
+						case UI_ABORT_RESTART:
 							if (Session.Type == GAME_NORMAL) {
 								PlayerRestarts = true;
 							} else {
@@ -294,6 +292,8 @@ void Ingame_Menu_Dialog(void)
 							}
 							break;
 
+						case UI_ABORT_CONTINUE:
+							break;
 					}
 					SpecialDialog = SDLG_NONE;
 					break;
@@ -354,18 +354,7 @@ void Main_Game(int argc, char * argv[])
 	int ret = Init_Game(argc, argv);
 	if (ret) {
 		if (ret < 0) {
-			MSGBOXPARAMS params;
-			params.cbSize = sizeof(MSGBOXPARAMS);
-			params.hwndOwner = MainWindow;
-			params.hInstance = ProgramInstance;
-			params.lpszText = Fetch_String(TXT_INITGAME_FAILED);
-			params.lpszCaption = Fetch_String(TXT_SHORT_TITLE);
-			params.dwStyle = (MB_OK | MB_ICONSTOP | MB_SETFOREGROUND | MB_TOPMOST);
-			params.lpszIcon = NULL;
-			params.dwContextHelpId = NULL;
-			params.lpfnMsgBoxCallback = NULL;
-			params.dwLanguageId = MAKELANGID(LANG_NEUTRAL, SUBLANG_DEFAULT);
-			MessageBoxIndirect(&params);
+			Main_Window_Error_Box(Fetch_String(TXT_SHORT_TITLE), Fetch_String(TXT_INITGAME_FAILED));
 		}
 		return;
 	}
@@ -388,14 +377,6 @@ void Main_Game(int argc, char * argv[])
 		**	told the map to draw itself.
 		*/
 		Keyboard->Clear();
-		/*
-		**	Only show the mouse if we're not playing back a recording.
-		*/
-		if (Session.Play) {
-			Hide_Mouse();
-			TeamEvent = 0;
-			TeamNumber = 0;
-		}
 
 		if (Session.Type == GAME_INTERNET) {
 			Register_Game_Start_Time();
@@ -415,6 +396,8 @@ void Main_Game(int argc, char * argv[])
 
 		SpecialDialog = SDLG_NONE;
 		_special_dialog_flag = true;
+
+		GameLoopActive = true;
 
 #ifdef _DEBUG
 		/*
@@ -460,7 +443,14 @@ void Main_Game(int argc, char * argv[])
 			Ingame_Menu_Dialog();
 		}
 #endif
+		GameLoopActive = false;
+
+		// A scenario still open here ended undecided with no cause recorded, such as after a
+		// failed multiplayer load, and is recorded as left.
+		Launch::Scenario_Ended(Launch::ScenarioEnd::LEFT);
+
 		Stop_Ingame_Movie();
+		IonStormClass::Stop_Audio();
 
 		if (ToolTips != NULL) {
 			ToolTips->Activate(false);
@@ -476,27 +466,13 @@ void Main_Game(int argc, char * argv[])
 		//VisiblePage.Clear();
 		Title_Screen_Restore(true);
 
+		Prep_For_No_Side();
+
 		// Un-initialize whatever needs it, for each game played. The network is shut
 		// down rather than left running, so that the next game starts from a fresh
-		// one. Playback never opened it, so that case is skipped.
-		if (Session.Record || Session.Play) {
-			Session.RecordFile.Close();
-		}
-
+		// one.
 		if (Session.Type == GAME_IPX) {
-			if (!Session.Play) {
-				Shutdown_Network();
-			}
-		}
-
-		/*
-		**	If we're playing back, the mouse will be hidden; show it.
-		**	Also, set all variables back to normal, to return to the main menu.
-		*/
-		if (Session.Play) {
-			Session.Type = GAME_NORMAL;
-			Session.Play = 0;
-			Show_Mouse();
+			Shutdown_Network();
 		}
 	}
 
@@ -542,7 +518,7 @@ void Call_Back(void)
 	/*
 	 * Network game maintenance.
 	 */
-	if (Session.Type == GAME_IPX || Session.Type == GAME_INTERNET) {
+	if (Session.Is_Network_Game()) {
 		IPX_Call_Back();
 	}
 }
@@ -620,6 +596,7 @@ static NetGlobal::ValidationContext Global_Validation_Context(NodeNameType const
 		context.SenderIsMember = true;
 		context.SenderPlayerID = sender->Player.ID;
 		context.SenderPlayerColor = sender->Player.Color;
+		context.ColorCount = Session.Color_Count();
 	}
 	context.MasterPlayerID = Session.Master_Player_ID();
 	return(context);
@@ -648,7 +625,7 @@ void IPX_Call_Back(void)
 	if (!Session.NetOpen) {
 		while (Ipx.Get_Global_Message (&Session.GPacket, sizeof(Session.GPacket), &Session.GPacketlen, &Session.GAddress, &Session.GProductID)) {
 
-			if (Session.GProductID == IPXGlobalConnClass::COMMAND_AND_CONQUER2) {
+			if (Session.GProductID == IPXGlobalConnClass::OPENTS) {
 				int sender_index = -1;
 				NetGlobal::DecodeError resolution_error = NetGlobal::DecodeError::SENDER_NOT_MEMBER;
 				NodeNameType * sender = Session_Member_From_Address(Session.GAddress, sender_index, resolution_error);
@@ -959,7 +936,7 @@ bool Map_Edit_Loop(void)
 	Call_Back();								// maintains Theme.AI() for music
 //	Color_Cycle();
 
-	Sleep(1);
+	std::this_thread::sleep_for(std::chrono::milliseconds(1));
 
 	return(!GameActive);
 }
@@ -988,7 +965,7 @@ static void Resize_Tactical_View(bool flag)
 		Rect view(0, 0, Options.ScreenWidth, Options.ScreenHeight);
 		Map.Set_View_Dimensions(view);
 
-		Sleep(2);
+		std::this_thread::sleep_for(std::chrono::milliseconds(2));
 
 	} else {
 
@@ -1001,7 +978,7 @@ static void Resize_Tactical_View(bool flag)
 		Rect view(0, _tab_height, Options.ScreenWidth-_sidebar_width, Options.ScreenHeight-_tab_height);
 		Map.Set_View_Dimensions(view);
 
-		Sleep(2);
+		std::this_thread::sleep_for(std::chrono::milliseconds(2));
 	}
 }
 
@@ -1158,28 +1135,28 @@ TechnoTypeClass const * Fetch_Techno_Type(RTTIType type, int id)
 		case RTTI_UNITTYPE:
 		case RTTI_UNIT:
 			if (id >= 0 && id < UnitTypes.Count()) {
-				return(TechnoTypeClass *)(UnitTypes[id]);
+				return(UnitTypes[id]);
 			}
 			break;
 
 		case RTTI_BUILDINGTYPE:
 		case RTTI_BUILDING:
 			if (id >= 0 && id < BuildingTypes.Count()) {
-				return(TechnoTypeClass *)(BuildingTypes[id]);
+				return(BuildingTypes[id]);
 			}
 			break;
 
 		case RTTI_INFANTRYTYPE:
 		case RTTI_INFANTRY:
 			if (id >= 0 && id < InfantryTypes.Count()) {
-				return(TechnoTypeClass *)(InfantryTypes[id]);
+				return(InfantryTypes[id]);
 			}
 			break;
 
 		case RTTI_AIRCRAFTTYPE:
 		case RTTI_AIRCRAFT:
 			if (id >= 0 && id < AircraftTypes.Count()) {
-				return(TechnoTypeClass *)(AircraftTypes[id]);
+				return(AircraftTypes[id]);
 			}
 			break;
 
@@ -1214,8 +1191,13 @@ unsigned int Disk_Space_Available(void)
 	LPCTSTR const disk = user_directory.empty() ? NULL : user_directory.c_str();
 
 	if (!GetDiskFreeSpaceEx(disk, &freebytecount, NULL, NULL)) {
+#if defined(_WIN32)
 		DWORD const error = GetLastError();
 		DebugString("GetDiskFreeSpaceEx failed with error code %d - %s\n", error, Last_Error_Text(error));
+#else
+		int const error = errno;
+		DebugString("GetDiskFreeSpaceEx failed with error code %d - %s\n", error, strerror(error));
+#endif
 		return(0);
 	}
 
@@ -1440,7 +1422,7 @@ void Print_MP_Stats(void)
 			fprintf(file, "Average FPS: %d\n", SecondsPassed != 0 ? TotalFrames / SecondsPassed : 0);
 			fprintf(file, "Max MaxAhead: %d\n", Session.MaxMaxAhead);
 			fprintf(file, "Latency setting: %d\n", Session.LatencyFudge);
-			fprintf(file, "Game speed setting: %d\n", Options.GameSpeed);
+			fprintf(file, "Game speed setting: %d\n", Session.Options.GameSpeed);
 
 			if (PacketTransport != NULL) {
 				for (int i = 0; i < PacketTransport->Get_Num_Local_Addresses(); i++) {

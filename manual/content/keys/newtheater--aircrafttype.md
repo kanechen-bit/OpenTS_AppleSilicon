@@ -8,19 +8,27 @@ when_omitted:
   value: "no"
 ---
 
-The file keeps its `.SHP` extension and the second letter of its name is rewritten instead, to the theater's [`ImageLetter`](/keys/imageletter/): `T` in temperate and `A` in snow. The rewrite is applied only where the Image ID's second letter is already the image letter of some declared theater, and the comparison ignores case. Any other name is left exactly as written, so the flag does nothing for it — which is how the civilian artwork that carries the flag in error, `CITY`, `ABAN`, `BBOARD`, `MWAR` and `OBL1`, escapes being renamed.
+`NewTheater=yes` looks for the type's shape under a theater-specific name. The name is `<Image ID>.SHP` with its second letter replaced by the scenario theater's [`ImageLetter`](/keys/imageletter/): `T` in temperate and `A` in snow. A name is rewritten only when its second letter is already the image letter of some declared theater, ignoring case. Any other name, such as `CITY01` with the stock theaters, is looked up as written in every theater.
 
 ```ini title="art.ini"
-[GACNST] ; the Image ID of a BuildingType
-NewTheater=yes ; draws GTCNST.SHP in temperate and GACNST.SHP in snow
+[GAFENC] ; example Image ID of an OverlayType
+NewTheater=yes ; draws GTFENC.SHP in temperate and GAFENC.SHP in snow
 ```
 
-[`Theater=yes`](/keys/theater/) is tested first and wins, so a type marked with both only ever swaps its extension. A [`Voxel=yes`](/keys/voxel/) AircraftType, InfantryType or UnitType has no shape to rename; a BuildingType resolves and loads a theater-named shape either way.
+Whether the renamed shape is drawn depends on the kind of type:
 
-:::caution[Only some of these types keep the rewrite]
-An AircraftType, InfantryType, or UnitType looks its unrewritten `<Image ID>.SHP` up again immediately after the rename and keeps whatever that returns. Those three, a BulletType, a ParticleType, a ParticleSystemType and a VoxelAnimType also leave their artwork as it stands when the scenario theater changes — as do a SmudgeType and a TerrainType, whose theater pass handles [`Theater`](/keys/theater/) alone.
-:::
+- Overlays, projectiles and particles draw the renamed shape.
+- Structures are renamed whether or not the flag is set. The rename covers the structure's shape and the art named by [`Buildup`](/keys/buildup/), [`DeployingAnim`](/keys/deployinganim/), [`DoorAnim`](/keys/dooranim/), [`UnderDoorAnim`](/keys/underdooranim/), [`SpecialZOverlay`](/keys/specialzoverlay/) and [`BibShape`](/keys/bibshape/).
+- Aircraft, infantry, vehicles, smudges and terrain objects ignore the flag in a new game. They draw `<Image ID>.SHP`, and have no shape if only the renamed file exists.
 
-:::note[A building is renamed whether or not the flag is set]
-A BuildingType runs its shape, its buildup, and its door, deploy, bib, and Z-overlay animations through the same rewrite every time its rules section is read. The flag is what makes a building resolve those names again against a new theater.
+Where the renamed shape is drawn, it is the only name tried. A type whose file for the current theater is missing has no shape, so provide one file for each theater.
+
+:::caution[A loaded game can draw different art]
+Loading a saved game fetches shapes again. These types can then draw a different file from the one the saved game drew:
+
+- A flagged aircraft, infantry or vehicle type draws its renamed shape when that file exists. Otherwise it keeps `<Image ID>.SHP`.
+- A flagged smudge or terrain type draws its renamed shape when that file exists. Otherwise it has no shape.
+- Every OverlayType that sets neither [`Theater=yes`](/keys/theater/) nor [`DemandLoad=yes`](/keys/demandload/#scope-overlaytype) is renamed whether or not it sets this flag. It has no shape when the renamed file is missing.
+
+To make a loaded game draw the same art, leave `NewTheater=yes` off aircraft, infantry, vehicle, smudge and terrain types, where it has no effect in a new game. Give each such overlay its file under the renamed name as well as `<Image ID>.SHP`.
 :::

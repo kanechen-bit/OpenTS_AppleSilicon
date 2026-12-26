@@ -30,9 +30,9 @@ class VoxelAnimTypeClass : public ObjectTypeClass
 		**	Constructor & destructors.
 		*/
 		VoxelAnimTypeClass(char const * ininame = NULL);
-		~VoxelAnimTypeClass(void);
+		~VoxelAnimTypeClass(void) override;
 
-		virtual HRESULT STDMETHODCALLTYPE GetClassID(CLSID * retval) override;
+		virtual ClassID Class_ID(void) const override;
 
 		virtual void Serialize(SaveStreamClass & stream) override;
 		virtual void Post_Load(void) override;

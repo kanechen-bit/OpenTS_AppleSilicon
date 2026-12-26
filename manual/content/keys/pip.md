@@ -1,19 +1,21 @@
 ---
 key: Pip
 summary: The color of the pip a transport draws for this soldier while it is carried.
-see_also: [Passengers, PipScale, Size, "system:transports"]
+see_also: [Passengers, PipScale, MaxPips, Size, "system:transports"]
 when_omitted:
   kind: value
   value: green
 ---
 
-A transport draws one pip per passenger slot up to five, and only where [`PipScale`](/keys/pipscale/) selects the passenger scale, coloring each one from what is standing in it: a slot holding an infantry takes that infantry type's setting, a slot holding anything else is green, and an empty slot is drawn empty. Nothing else reads the value — a soldier on the ground draws no pip of its own, and the setting has no meaning on a type that never rides anywhere.
+`Pip` sets the color of the pips this soldier fills in a transport's pip row while it rides inside. The row appears under a selected transport that the player or an ally owns, with the exceptions [`PipScale`](/keys/pipscale/) lists. Each passenger fills as many pips as its [`Size`](/keys/size/#scope-aircrafttype), and at least one. An infantry passenger's pips take its type's `Pip` color, any other passenger's pips are green, and free space is drawn empty. The value has no other effect, so it does nothing for an infantry type that never rides in a transport.
 
 ```ini title="rules.ini"
 [MYCOMMANDO] ; example InfantryType
 Pip=white
 ```
 
-:::caution[An unrecognized name resets the color to `green`]
-Omitting the key keeps whatever an earlier rules layer set, but a value that matches none of the [pip colors](/reference/enums/pip-color/) does not: it discards the stored value and stores `green` instead. A misspelling in a later layer therefore silently undoes an earlier assignment.
+The row's length comes from the transport's [`PipScale`](/keys/pipscale/) and [`MaxPips`](/keys/maxpips/). Under `PipScale=Passengers` the row has five pips, or `MaxPips` where set, but never more than the transport's [`Passengers`](/keys/passengers/). Passengers past the end of the row get no pip.
+
+:::caution[Spell the pip color exactly]
+Omitting `Pip` keeps the color an earlier rules file set. A value that matches none of the [pip colors](/reference/enums/pip-color/) replaces that color with `green`, so a misspelling in a later file undoes an earlier assignment.
 :::

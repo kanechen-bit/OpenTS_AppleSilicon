@@ -69,21 +69,6 @@
 #include "../lcw.h"
 #include "audio/audiodecode.h"
 
-// OpenTS diag probe (temporary, remove before clean build):
-extern void Movie_Diag(char const * fmt, ...);
-
-#if defined(__clang__)
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Wshorten-64-to-32"
-// OpenTS 64-bit port note: every -Wshorten-64-to-32 site in this translation
-// unit was individually reviewed. All values are bounded by the VQA format -
-// frame counts fit in int, image strides are bufwidth*4, and file offsets/sizes
-// are < 2 GB - and the single pointer-difference offset is self-correcting under
-// the codebase's consistent (int)(long)pointer truncation. No value can exceed
-// INT_MAX / 2^32, so the implicit conversions are lossless. See
-// OpenTS-Phase0-64bit-Audit.md, "VQALib codec triage".
-#endif
-
 /*---------------------------------------------------------------------------
  * PRIVATE DECLARATIONS
  *-------------------------------------------------------------------------*/
@@ -147,7 +132,7 @@ VQABool VQA_IsFrameStartOfLoop(VQAHandleP *vqap, long framenum);
 long VQA_ReloadPalette(VQAHandleP *vqap, long framenum, int force);
 _STATIC long VQA_LoadLoop(VQAHandleP *vqap, long framenum);
 
-long __cdecl Memory_VQA_Stream_Handler(VQAHandle *vqa, long action, void *buffer, long nbytes);
+intptr_t __cdecl Memory_VQA_Stream_Handler(VQAHandle *vqa, long action, void *buffer, long nbytes);
 _STATIC long VQA_LoadFrame_Internal(VQAHandleP *vqap, long flags);
 
 long VQA_SeekGroup(VQAHandleP *vqap, long framenum, long groupsize, VQABool preloadaudio, VQABool reset_state, VQABool &skipcodebook);
@@ -201,13 +186,7 @@ long VQA_LoadFrame(VQAHandleP *vqap, long flags)
 	int scan_frame;
 	int tocache;
 	VQA_H_FUNC handler;
-	/*
-	**	OpenTS 64-bit port fix: this has to carry the loader's negative error
-	**	codes verbatim. As an `unsigned int` a returned VQAERR_NONE (-1) widened
-	**	to 0xFFFFFFFF and every successful frame looked like a fatal error to
-	**	PrimeBuffers, which rejected the movie before the first frame drew.
-	*/
-	long rc;
+	unsigned int rc;
 	int val4;
 	int fsize;
 	VQA_H_FUNC oldhandler;
@@ -233,7 +212,7 @@ long VQA_LoadFrame(VQAHandleP *vqap, long flags)
 		cache = &vqap->LoopCache;
 		if (frame == vqap->LoopStartFrame0 && vqap->LoopID != cache->ID) {
 			if (frame != cache->Min) {
-				cache->Buffer = (char *)foffset;
+				cache->FileOffset = foffset;
 				cache->Bytes = 0;
 				cache->Offset = 0;
 			}
@@ -268,7 +247,7 @@ long VQA_LoadFrame(VQAHandleP *vqap, long flags)
 		}
 		if ( frame >= cache->Min && frame <= cache->Max )
 		{
-			if (foffset == (long)cache->Buffer + cache->Bytes) {
+			if (foffset == cache->FileOffset + cache->Bytes) {
 				if (frame < vqap->NumFrames - 1) {
 					tocache = VQAFRAME_OFFSET(foff[frame + 1]) - foffset;
 				} else {
@@ -290,10 +269,10 @@ long VQA_LoadFrame(VQAHandleP *vqap, long flags)
 				}
 			}
 
-			if ( foffset < (long)cache->Buffer + cache->Bytes )
+			if ( foffset < cache->FileOffset + cache->Bytes )
 			{
 				restore_handler = true;
-				cache->Offset = foffset - (long)cache->Buffer;
+				cache->Offset = foffset - cache->FileOffset;
 				oldhandler = config->StreamHandler;
 				config->StreamHandler = Memory_VQA_Stream_Handler;
 			}
@@ -322,11 +301,12 @@ long VQA_LoadFrame(VQAHandleP *vqap, long flags)
  */
 #pragma pack(push,1)
 struct VQASN2J {
-	short index;
-	long  predicted;
-	short index2;
-	long  predicted2;
+	int16_t index;
+	int32_t predicted;
+	int16_t index2;
+	int32_t predicted2;
 };
+static_assert(sizeof(VQASN2J) == 12, "the SN2J chunk is 12 bytes on disk");
 #pragma pack(pop)
 
 
@@ -907,7 +887,6 @@ long PrimeBuffers(VQAHandle *vqa)
 			((VQAHandleP *)vqa)->LoadedFrames++;
 		}
 		else if ((rc != VQAERR_NOBUFFER) && (rc != VQAERR_SLEEPING)) {
-			Movie_Diag("PrimeBuffers: frame %ld FAILED rc=%ld (NumFrameBufs=%d)\n", i, rc, (int)config->NumFrameBufs);
 			return(rc);
 		}
 	}
@@ -1092,7 +1071,7 @@ long VQA_SeekLoop(VQAHandleP *vqap, long framenum, long flags)
 	foff = vqap->Foff;
 
 	if ((vqap->AltBufferFlags & VQAABUFF_ALTLOOP) && framenum == cache->Min && cache->Bytes != 0) {
-		if ((long)(unsigned char *)cache->Buffer + cache->Bytes <= (long)(unsigned char *)VQAFRAME_OFFSET(foff[vqap->LoopEndFrameMode2])) {
+		if (cache->FileOffset + cache->Bytes <= (long)VQAFRAME_OFFSET(foff[vqap->LoopEndFrameMode2])) {
 			needs_seek = true;
 		}
 		cache->Offset = 0;
@@ -1105,7 +1084,7 @@ long VQA_SeekLoop(VQAHandleP *vqap, long framenum, long flags)
 	}
 
 	if (rc == VQAERR_NONE) {
-		if (needs_seek && vqap->Config.StreamHandler((VQAHandle *)vqap, VQACMD_SEEKPEEK, 0, long((int)(long)cache->Buffer + cache->Bytes)) != 0) {
+		if (needs_seek && vqap->Config.StreamHandler((VQAHandle *)vqap, VQACMD_SEEKPEEK, 0, cache->FileOffset + cache->Bytes) != 0) {
 			return(VQAERR_SEEK);
 		}
 	}
@@ -3552,6 +3531,7 @@ long Load_SN2J(VQAHandleP *vqap, unsigned long iffsize)
 		unsigned short wIndex2;
 		unsigned int dwPredicted2;
 	} data;
+	static_assert(sizeof(SNJ2Struct) == 12, "the SN2J chunk is 12 bytes on disk");
 	#pragma pack(pop)
 
 	#if(VQAVOC_ON && VQAAUDIO_ON)
@@ -3588,6 +3568,3 @@ long Load_SN2J(VQAHandleP *vqap, unsigned long iffsize)
 	return(VQAERR_NONE);
 }
 #endif /* VQAAUDIO_ON */
-#if defined(__clang__)
-#pragma clang diagnostic pop
-#endif

@@ -37,6 +37,7 @@
 #include "gscreen.h"
 #include "rect.h"
 #include "vector.h"
+#include <vector>
 
 #include "house.hh"
 #include "isotype.hh"
@@ -54,8 +55,6 @@ class CellClass;
 class BuildingTypeClass;
 class FootClass;
 class SaveStreamClass;
-template<typename K, typename V>
-class HashTableClass;
 
 
 class MapClass: public GScreenClass
@@ -89,6 +88,7 @@ class MapClass: public GScreenClass
 		int ID(CellClass * ptr) {return(Array.ID(ptr));};
 		int ID(CellClass & ptr) {return(Array.ID(&ptr));};
 		bool Is_Valid(Cell const & cell);
+		int Cell_Slot(Cell const & cell) const;
 
 		/*
 		**	Initialization
@@ -104,7 +104,7 @@ class MapClass: public GScreenClass
 		**	as it relates to the map - not what the cell contains.
 		*/
 		void Fresh_Map(void);
-		void Sight_From(Coord const & coord, int sightrange, HouseClass * house, bool incremental=false, bool=false, bool=false, bool=true);
+		void Sight_From(Coord const & xcoord, int sightrange, HouseClass * house, bool dont_map = false, bool unfog = false, bool byheight = true);
 		bool In_Radar(Cell const & cell) const;
 		bool In_Radar(Coord const & coord) const;
 		void Place_Down(Cell const & cell, ObjectClass * object);
@@ -118,8 +118,8 @@ class MapClass: public GScreenClass
 		Cell Pick_Random_Location(void) const;
 		bool Place_Random_Crate(void);
 		bool Remove_Crate(Cell const & cell);
-		void Shroud_The_Map(void);
-		void Reveal_The_Map(bool unfog = false);
+		void Shroud_The_Map(HouseClass * house);
+		void Reveal_The_Map(HouseClass * house, bool unfog = false);
 		virtual void Detach(AbstractClass const * , bool all = true);
 
 		/*
@@ -147,11 +147,12 @@ class MapClass: public GScreenClass
 		int Subzone_Span(CellSubzoneStruct * seed, int subzone_level, int subzone_id, Rect const & bounds, Cell const & cell);
 		void Register_Subzone_Zone_Connections(int subzone);
 		void Register_Zone_Connection_Entries(ZoneConnectionClass & connection, int index);
+		void Register_Staged_Subzone_Connections(int subzone);
 		Cell Get_Bridge_Zone_Connection_Cell(CellClass * cptr, bool isbridge);
 		Cell Get_Zone_Connection_Destination(Cell const & cell, Cell const & reference);
 		Cell Find_Bridge_Span_End_Cell(Cell const & cell, Cell const & reference);
 		Cell Find_Bridge_End_Cell_For_Subzone(Cell const & cell, int subzone_level, int subzone_id);
-		bool Build_Reachable_Subzones(CellClass * cptr, int subzone_level, DynamicVectorClass<unsigned short> const & connections, FootClass const * foot);
+		bool Build_Reachable_Subzones(CellClass * cptr, int subzone_level, DynamicVectorClass<int> & connections, FootClass const * foot);
 		void Update_Cell_Subzones(Cell const & cell);
 		void Register_Subzone_Connection(ZoneConnectionClass * connection);
 		void Unregister_Subzone_Connection(ZoneConnectionClass * connection);
@@ -166,6 +167,7 @@ class MapClass: public GScreenClass
 		bool Can_Repair_Bridge(Cell const & cell);
 
 	private:
+		static void Calculate_Sight_Radius_If_Needed(int sight_range);
 
 		/*
 		 * Bridge tile state helpers
@@ -241,6 +243,7 @@ class MapClass: public GScreenClass
 		bool Crack_Ice(CellClass * cellptr, FootClass * object);
 		bool Break_Ice(CellClass * cellptr, FootClass * object);
 		static bool Is_Tile_Water_Ice(IsometricTileType tile);
+		static bool Is_Tile_Ice(IsometricTileType tile);
 		bool Ice_Growth_AI(void);
 		void Ice_Solidification_AI(void);
 		void Recalc_Ice_Cells(void);
@@ -296,7 +299,9 @@ class MapClass: public GScreenClass
 		 * Fog and shroud
 		 */
 		bool Is_Shrouded(Coord const & coord);
+		bool Is_Shrouded(Coord const & coord, HouseClass const * house);
 		bool Is_Fogged(Coord const & coord);
+		bool Is_Fogged(Coord const & coord, HouseClass const * house);
 		void Init_Fog_System(void);
 		void Deinit_Fog_System(void);
 		void Reveal_Nearby_Technos(CellClass * cptr, HouseClass * house, bool onradar);
@@ -310,13 +315,12 @@ class MapClass: public GScreenClass
 		bool Try_Open_Gate(FootClass * foot, Cell const & cell);
 		bool Is_Something_Nearby(Cell const & cell, int radius);
 		int Region_Threat(HouseClass * house, int level, int from_subzone, int to_subzone);
-		bool Is_Area_Available(Rect const & rect, int house);
+		bool Is_Area_Available(Rect const & rect, HouseClass const * house);
 		bool Is_Clear_To_Move(Cell const & cell, int width, int height, SpeedType speed, int zone, MZoneType check, int cell_height, bool checkbridge, bool block_overlays);
 		Cell Closest_Edge_Cell(Cell const & cell, bool inset = false);
 		Cell Clip_To_Map(Cell const & cell);
 		Cell Closest_Passable_Cell(Cell const & tarcell, Cell const & objcell);
 		bool Check_Map_Integrity(void);
-		void Initialize_Wall_Ownership(void);
 		Coord Firestorm_On_Path(Coord const & from, Coord const & to, HouseClass * house);
 		void Place_Firestorm_Wall(Cell const & cell, HouseClass * owner, BuildingTypeClass * type);
 		void Place_Wall(Cell const & cell, HouseClass * owner, BuildingTypeClass * type);
@@ -347,12 +351,13 @@ class MapClass: public GScreenClass
 		virtual void Set_Local_Dimensions(Rect const & size);
 
 		/*
-		 * This is the set of base terrain zones that touch one another, keyed by a packed
-		 * pair of zone IDs. It is filled while the zones are being flood filled, and gains a
-		 * pair for every bridge and tunnel that is currently intact, so that the zones can
-		 * then be unioned into the movement zones of each MZoneType.
+		 * These are the pairs of base terrain zones that touch one another, filled while the
+		 * zones are flood filled and gaining a pair for every intact bridge and tunnel, so
+		 * that the zones can be unioned into the movement zones of each MZoneType. A pair is
+		 * held as the site that found it wrote it, so one touching may appear as both (a,b)
+		 * and (b,a).
 		 */
-		ZONE_PAIR_HASH_SET * ZoneAdjacency;
+		ZonePairSet ZoneAdjacency;
 
 		/*
 		 * This records the movement zones for this map. Cells share the same zone
@@ -362,7 +367,7 @@ class MapClass: public GScreenClass
 		 * number, so two cells are mutually reachable by a given movement type only
 		 * when their zones map to the same number.
 		 */
-		unsigned short * Zones[MZONE_COUNT];
+		int * Zones[MZONE_COUNT];
 
 		/*
 		 * This is the number of base terrain zones the last rebuild produced, and thus the
@@ -392,12 +397,12 @@ class MapClass: public GScreenClass
 		/*
 		 * This is the subzone graph itself, one slot per level of coarseness. SubzoneTracking
 		 * holds a level's subzone records and SubzoneTrackingEntryCount how many of them are
-		 * valid, while SubzoneConnectionHashTable is only scratch: a rebuild gathers adjacency
-		 * pairs there so that duplicates fall out, then unpacks them into the records and
-		 * clears it again.
+		 * valid, while SubzoneConnectionStaging is only scratch: a rebuild clears it, gathers
+		 * the level's adjacency pairs there so that duplicates fall out, then unpacks them
+		 * into the records. What it holds after that is left until the next rebuild clears it.
 		 */
 		int SubzoneTrackingEntryCount[SUBZONE_COUNT];
-		SUBZONE_CONNECTION_HASH_SET * SubzoneConnectionHashTable[SUBZONE_COUNT];
+		SubzoneLinkStaging SubzoneConnectionStaging[SUBZONE_COUNT];
 		DynamicVectorClass<SubzoneTrackingStruct> SubzoneTracking[SUBZONE_COUNT];
 
 		/*
@@ -509,16 +514,12 @@ class MapClass: public GScreenClass
 		VectorClass<CellClass *> Array;
 
 	protected:
-		/*
-		 * These are the tables that drive a scan of the cells around a point, laid out as
-		 * rings of increasing distance: RadiusOffset holds the cell offsets in scan order,
-		 * RadiusCount the running total through each radius (0 - 10) so that an incremental
-		 * scan can start at an outer ring, and OcclusionOffset the neighbor of each offset
-		 * whose height decides whether that cell lies hidden behind higher ground.
-		 */
-		static int const RadiusCount[11];
-		static Cell const RadiusOffset[];
-		static Cell const OcclusionOffset[];
+		// Cumulative cell counts for each radius
+		static std::vector<int> RadiusCountTable;
+		// Ordered list of all relative cell coordinates
+		static std::vector<Cell> RadiusOffsets;
+		// Vectors pointing toward the parent cell for occlusion logic
+		static std::vector<Cell> OcclusionOffsets;
 
 		/*
 		**	These are the size dimensions of the underlying array of cell objects.
@@ -555,5 +556,4 @@ class MapClass: public GScreenClass
 
 extern CellClass BlubCell;
 
-int SubzoneHash(unsigned int const & key);
 extern int MZonePassability[MZONE_COUNT][PASSABLE_COUNT];

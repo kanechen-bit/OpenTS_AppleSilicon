@@ -538,12 +538,12 @@ bool Commit_Deform_Grid(Cell center, bool forced)
 						ramptype[2] == desired_corners[2] &&
 						ramptype[3] == desired_corners[3]
 					) {
-					cellptr->Ramp = (char)ramp;
-					if (ramp == RAMP_NONE) {
-						cellptr->ITType = TILE_CLEAR;
-					} else {
-						cellptr->ITType = IsometricTileType(ramp - 1 + IsometricTileTypeClass::RampStart);
-					}
+						cellptr->Ramp = (char)ramp;
+						if (ramp == RAMP_NONE) {
+							cellptr->ITType = TILE_CLEAR;
+						} else {
+							cellptr->ITType = IsometricTileType(ramp - 1 + IsometricTileTypeClass::RampStart);
+						}
 						cellptr->Recalc_Attributes();
 						Cell id(cellptr->Fetch_CellID());
 						Map.Flag_Background_Update(id);
@@ -667,7 +667,6 @@ bool Commit_Deform_Grid_RMG(void)
 						cellptr->ITType = TILE_CLEAR;
 					} else {
 						cellptr->ITType = IsometricTileType(ramp - 1 + IsometricTileTypeClass::RampStart);
-						cellptr->SubTile = 0;
 					}
 					found_matching_ramp = true;
 					break;

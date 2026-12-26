@@ -12,10 +12,16 @@ when_omitted:
 SellSound=SELL1 ; a sound ID registered in SOUND.INI
 ```
 
-Three sales play it.
+The sound plays when the local player sells a structure, a vehicle or aircraft, or a wall section. Sales by other houses play nothing.
 
-A structure beginning its build-down plays it from its own position, so it fades with distance from the view, and only for a player-controlled house. A structure that undeploys into a vehicle is torn down without it; a construction yard, which undeploys but is not treated as a vehicle, still plays it.
+The sound plays at the structure's position as its build-down begins. A construction yard also plays it when it undeploys. The following actions play no structure sale sound.
 
-A unit sold back at a repair bay plays it at full volume rather than from a place on the map, again only for a player-controlled house, alongside the spoken "unit sold" line.
+- Removing an upgrade. Selling an upgraded structure removes one upgrade per sale before the structure itself is sold.
+- Selling or undeploying a structure whose type sets [`UndeploysInto`](/keys/undeploysinto/), other than a construction yard.
+- Trying to sell a structure while an [armed charge](/systems/capture/#demolition-charges) blocks the sale.
 
-A wall section sold back plays it at full volume, and only when the selling house is the local player's own. Wall removal has a silent form as well, and that is the default: a section cleared to make room for a structure being placed over it, and the walls of a defeated house being swept up, both take the silent form. The sale the player orders and the sell-off an AI runs over its own base take the loud one.
+A vehicle or aircraft sale plays the sound at full volume, not from a map position, together with the spoken "unit sold" line.
+
+A vehicle or aircraft can be sold only while it stands on a [`UnitRepair=yes`](/keys/unitrepair/) structure such as a service depot. Selling that structure while a vehicle or aircraft is docked on it sells the docked unit instead of the structure. Infantry cannot be sold.
+
+A wall section the player sells plays the sound at full volume. A section removed to make room for a structure placed over it is removed without the sound. [Walls and gates](/systems/walls-and-gates/#crushing-clearing-and-selling) covers which sections can be sold.

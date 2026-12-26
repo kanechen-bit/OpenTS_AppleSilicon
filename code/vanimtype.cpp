@@ -7,7 +7,6 @@
  * See LICENSE.md for applicable additional terms and warranty disclaimers.
  ******************************************************************************/
 
-#define INCLUDE_COM
 #include "always.h"
 
 #include "vanimtype.h"
@@ -237,28 +236,22 @@ void VoxelAnimTypeClass::Compute_CRC(CRCEngine & crc) const
 	crc(MaxZVel);
 	crc(MaxXYVel);
 	crc(IsMeteor);
+	if (Spawns != NULL) crc(Spawns->Fetch_ID());
 	crc(SpawnCount);
-	crc(StartSound);
-	crc(BounceSound);
-	crc(ExpireSound);
+	if (BounceAnim != NULL) crc(BounceAnim->Fetch_ID());
+	if (ExpireAnim != NULL) crc(ExpireAnim->Fetch_ID());
+	if (TrailerAnim != NULL) crc(TrailerAnim->Fetch_ID());
 	crc(Damage);
 	crc(DamageRadius);
+	if (Warhead != NULL) crc(Warhead->Fetch_ID());
+	if (AttachedSystem != NULL) crc(AttachedSystem->Fetch_ID());
 	crc(IsTiberium);
 }
 
 
-/// <summary>
-/// Fetches the class identifier of this object.
-/// This routine is used by the persistence system to record what kind of object was
-/// written, so that the right class can be created when the save game is loaded.
-/// </summary>
-/// <param name="retval">Pointer to the class identifier to fill in.</param>
-/// <returns>Returns with S_OK, or E_POINTER if no destination was supplied.</returns>
-HRESULT STDMETHODCALLTYPE VoxelAnimTypeClass::GetClassID(CLSID * retval)
+ClassID VoxelAnimTypeClass::Class_ID(void) const
 {
-	if (retval == NULL) return(E_POINTER);
-	*retval = CLSID_VoxelAnimTypeClass;
-	return(S_OK);
+	return(ClassID_VoxelAnimTypeClass);
 }
 
 

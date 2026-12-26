@@ -4,8 +4,11 @@ scope: client-settings
 label: Stored height
 see_also: [ScreenWidth, Fullscreen]
 when_omitted:
-  kind: unchanged
-  note: The read passes through the height the display was already opened at, and nothing later overwrites it.
+  kind: value
+  value: "480"
+  note: The startup read has already opened the screen, so this read keeps the height the screen runs at. That height is 480 unless the command line gave one.
 ---
 
-This is the later of the two reads of the assignment, made with the rest of the client settings once the display is already open. [`ScreenWidth`](/keys/screenwidth/#scope-client-settings) covers what the pair settles at that point: the mode the display options screen starts from, and the mode a scenario switches to where switching is allowed. Writing `-1` rather than leaving the assignment out is not the same thing, for the reason given there.
+The game reads this height a second time with the rest of its settings, after the display is already open. This read does not resize the screen. It sets the height the display options screen starts from, and the height the game returns to when a mode tried there is declined.
+
+[`ScreenWidth`](/keys/screenwidth/#scope-client-settings) covers the stored pair in full, including why writing `-1` is not the same as leaving the assignment out.

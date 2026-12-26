@@ -8,12 +8,22 @@ when_omitted:
   value: "no"
 ---
 
-A crater is stamped where the animation stands, on the frame whose artwork covers the most ground, and only while the animation is standing less than 30 leptons above the ground beneath it. The crater is picked at random from the smudge types that declare themselves craters and fit the location: a cell that already carries a smudge of any kind takes none, and neither does a ramp, a cell holding an overlay, a cell a building stands on, a cell outside the playable area, or ground the theater's tile does not allow marks on. Multiple cell craters join the candidates only where that largest frame measures more than 48 pixels across and 40 down.
+The animation leaves a crater where it plays. The crater appears on the frame with the largest artwork, and only while the animation is less than 30 leptons above the ground. An animation whose largest frame is its first leaves its crater once, when it starts. Otherwise a looping animation repeats the attempt each time it reaches that frame, and a repeat on a cell that already holds a crater leaves no second one.
 
-Cratering also strips Tiberium from the cell, as [Damage](/systems/tiberium/#damage) explains. Both effects run each time the animation passes that frame, so a looping animation repeats them, though a cell already marked takes no second mark.
+The crater is a random smudge type that declares itself a crater and fits the location. A crater fits only where its first cell, the upper-left one, lies inside the playfield and none of the following is true of any cell it would cover:
 
-[`Scorch`](/keys/scorch/) takes precedence over this setting: an animation declaring both leaves a scorch mark half the time and a crater the other half, never both.
+- the ground is a ramp
+- the cell already has a smudge of any kind
+- the cell holds an overlay
+- a building stands on the cell
+- the theater's tile does not allow marks on it
+
+Craters that cover more than one cell are candidates only when the largest frame is more than 48 pixels wide and 40 pixels tall, or when no single-cell crater fits the location.
+
+Each time the animation reaches that frame, it also removes Tiberium from the cell, as [Damage](/systems/tiberium/#damage) explains, whether or not a crater fits.
+
+An animation that also sets [`Scorch=yes`](/keys/scorch/) leaves a scorch mark half the time and a crater the other half, never both. Tiberium is removed only on the crater half.
 
 :::caution[A thrown animation rarely craters]
-The frame test is skipped for as long as an animation is bouncing, so a [`Bouncer=yes`](/keys/bouncer/) or [`IsMeteor=yes`](/keys/ismeteor/#scope-animtype) animation marks the ground only when its largest frame happens to be its first, and then it marks the point it was thrown from rather than the point it comes down on. The terrain a meteor impact slumps is a separate effect that [`CraterLevel`](/keys/craterlevel/) covers.
+A [`Bouncer=yes`](/keys/bouncer/) or [`IsMeteor=yes`](/keys/ismeteor/#scope-animtype) animation skips the largest-frame test while it is in flight. It leaves a crater only when its largest frame is its first, and then at the point it was thrown from, not where it lands. The terrain a meteor impact deforms is a separate effect that [`CraterLevel`](/keys/craterlevel/) controls.
 :::

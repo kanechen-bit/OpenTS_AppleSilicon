@@ -15,8 +15,7 @@
 
 class CellClass;
 class MapPreviewClass;
-struct CellNode;
-template<typename T> class PriorityQueueClass;
+enum class ScenarioState;
 
 #define RANDOM_MAP_FILE_NAME "RandMap.Sed"
 
@@ -280,9 +279,6 @@ public:
 		 */
 		bool HasConnections;
 
-		/// Unused
-		int SplitCount;
-
 		/*
 		 * If the region has been folded into a neighbor and is only waiting to be deleted,
 		 * then this flag will be true. The merge pass steps over it from then on.
@@ -339,6 +335,8 @@ class MapSeedClass : public LoadOptionsClass
 		bool Delete(void);
 
 		virtual bool Load_File(const char * file_name) override;
+		void Read_INI(INIClass const & ini);
+		void Reset_Settings(void);
 		virtual bool Save_File(const char * file_name, const char * descr) override;
 		virtual bool Delete_File(const char * file_name) override;
 		virtual bool Read_File(FileEntryClass * entry, WIN32_FIND_DATAA * ff) override;
@@ -348,14 +346,6 @@ class MapSeedClass : public LoadOptionsClass
 		virtual int Save_Confirmation(void) const override;
 
 	public:
-
-		/*
-		 * Dialog interaction.
-		 */
-		void Get_Settings(HWND dialog);
-		void Set_Settings(HWND dialog);
-		void Set_Scroll_Bar(HWND handle, unsigned int min, unsigned int max, int position, bool enable);
-		void Set_Checkbox(HWND handle, bool state, bool enable);
 
 		/*
 		 * Settings adjustment.
@@ -497,8 +487,8 @@ class MapGeneratorClass
 		/*
 		 * Top-level generation and housekeeping.
 		 */
-		void Generate_Random_Map(bool full_init, HWND dialog);
-		void Init_Map(bool full_init);
+		ScenarioState Generate_Random_Map(bool full_init, CCINIClass * scenario = NULL);
+		ScenarioState Init_Map(bool full_init, CCINIClass * scenario = NULL);
 		void Cleanup(void);
 		void Update_Progress(int percent_progress);
 
@@ -537,7 +527,7 @@ class MapGeneratorClass
 		bool Grow_Water_Region(int region_id, float spread_scale, Rect const & bounds, Cell const & origin, bool claim_frontier);
 		bool Place_Waterfall(int region_id, Cell const & cell1, Cell const & cell2, int direction, bool & placed, double & head_x, double & head_y);
 		int Get_Target_Water_Amount(void);
-		void Generate_Swamp(DynamicVectorClass<Cell> &cells, int last, CellNode *nodes, PriorityQueueClass<CellNode> *queue);
+		void Generate_Swamp(DynamicVectorClass<Cell> & cells, int last);
 		void Seed_Ice(DynamicVectorClass<Cell> &cells, IsometricTileType last);
 		void Smooth_Ice(void);
 
@@ -683,7 +673,7 @@ inline bool My_In_Radar(Cell const &cell)
 			y + x <= MapRegionClass::MapEndDiagonal) ? true : false;
 }
 
-void Do_Random_Map(HWND, bool (*callback)());
+void Do_Random_Map(bool (*callback)());
 int Do_Random_Map_Dialog(bool (*callback)());
 
 extern MapRegionClass::CellData *RMGCellData;

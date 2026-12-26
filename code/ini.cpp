@@ -957,6 +957,86 @@ int INIClass::Get_Int(char const * section, char const * entry, int defvalue) co
 }
 
 
+// One field of a class identifier, exactly the many hexadecimal digits it is written with.
+static bool Parse_Hex_Field(char const * & ptr, int digits, unsigned int & value)
+{
+	value = 0;
+
+	for (int index = 0; index < digits; index++) {
+		char const letter = *ptr++;
+		unsigned int digit;
+
+		if (letter >= '0' && letter <= '9') {
+			digit = (unsigned int)(letter - '0');
+		} else if (letter >= 'A' && letter <= 'F') {
+			digit = (unsigned int)(letter - 'A') + 10;
+		} else if (letter >= 'a' && letter <= 'f') {
+			digit = (unsigned int)(letter - 'a') + 10;
+		} else {
+			return(false);
+		}
+
+		value = (value << 4) | digit;
+	}
+
+	return(true);
+}
+
+
+// A class identifier as the registry writes it, the surrounding braces optional: eight,
+// four, four, four and twelve hexadecimal digits separated by hyphens, and nothing else.
+static bool Parse_ClassID(char const * text, ClassID & clsid)
+{
+	char const * ptr = text;
+	std::size_t length = strlen(text);
+
+	if (length == 38 && ptr[0] == '{' && ptr[37] == '}') {
+		ptr++;
+		length -= 2;
+	}
+	if (length != 36) {
+		return(false);
+	}
+
+	unsigned int data1;
+	unsigned int data2;
+	unsigned int data3;
+	if (!Parse_Hex_Field(ptr, 8, data1) || *ptr++ != '-') return(false);
+	if (!Parse_Hex_Field(ptr, 4, data2) || *ptr++ != '-') return(false);
+	if (!Parse_Hex_Field(ptr, 4, data3) || *ptr++ != '-') return(false);
+
+	unsigned char data4[8];
+	for (int index = 0; index < ARRAY_SIZE(data4); index++) {
+		unsigned int byte;
+		if (!Parse_Hex_Field(ptr, 2, byte)) {
+			return(false);
+		}
+		data4[index] = (unsigned char)byte;
+		if (index == 1 && *ptr++ != '-') {
+			return(false);
+		}
+	}
+
+	clsid.Data1 = data1;
+	clsid.Data2 = (unsigned short)data2;
+	clsid.Data3 = (unsigned short)data3;
+	for (int index = 0; index < ARRAY_SIZE(data4); index++) {
+		clsid.Data4[index] = data4[index];
+	}
+	return(true);
+}
+
+
+// The buffer holds the 38 characters of the braced form and its terminator.
+static void Format_ClassID(ClassID const & clsid, char * text)
+{
+	sprintf(text, "{%08lX-%04X-%04X-%02X%02X-%02X%02X%02X%02X%02X%02X}",
+		(unsigned long)clsid.Data1, (unsigned int)clsid.Data2, (unsigned int)clsid.Data3,
+		clsid.Data4[0], clsid.Data4[1], clsid.Data4[2], clsid.Data4[3],
+		clsid.Data4[4], clsid.Data4[5], clsid.Data4[6], clsid.Data4[7]);
+}
+
+
 /// <summary>
 /// Fetches a class identifier from the specified section.
 /// This routine will fetch the printable form of a class identifier from the entry and
@@ -968,15 +1048,13 @@ int INIClass::Get_Int(char const * section, char const * entry, int defvalue) co
 /// <param name="defvalue">The default identifier to use if the entry could not be found.</param>
 /// <returns>Returns with the class identifier specified in the INI database or else returns
 /// the default value.</returns>
-CLSID const INIClass::Get_CLSID(char const * section, char const * entry, CLSID defvalue) const
+ClassID const INIClass::Get_ClassID(char const * section, char const * entry, ClassID defvalue) const
 {
 	char buffer[128];
 
 	if (Get_String(section, entry, "", buffer, sizeof(buffer))) {
-		wchar_t olestr[128];
-		MultiByteToWideChar(CP_ACP, MB_PRECOMPOSED, buffer, -1, olestr, ARRAY_SIZE(olestr));
-		CLSID clsid;
-		if (SUCCEEDED(CLSIDFromString(olestr, &clsid))) {
+		ClassID clsid;
+		if (Parse_ClassID(buffer, clsid)) {
 			return(clsid);
 		}
 	}
@@ -993,17 +1071,10 @@ CLSID const INIClass::Get_CLSID(char const * section, char const * entry, CLSID 
 /// <param name="entry">The entry identifier to tag to the class identifier specified.</param>
 /// <param name="value">The class identifier to store.</param>
 /// <returns>bool; Was the class identifier placed into the INI database?</returns>
-bool INIClass::Put_CLSID(char const * section, char const * entry, CLSID const & value)
+bool INIClass::Put_ClassID(char const * section, char const * entry, ClassID const & value)
 {
-	char buffer[128];
-	LPOLESTR olestr = NULL;
-
-	StringFromCLSID(value, &olestr);
-	if (WideCharToMultiByte(CP_ACP, 0, olestr, -1, buffer, sizeof(buffer), NULL, NULL) == 0) {
-		/// BUG, return not used
-		GetLastError();
-	}
-	SysFreeString(olestr);
+	char buffer[40];
+	Format_ClassID(value, buffer);
 	return(Put_String(section, entry, buffer));
 }
 
@@ -1166,18 +1237,61 @@ double INIClass::Get_Float(char const * section, char const * entry, double defv
 
 	char const * text = entryptr->Value.c_str();
 	char * end = NULL;
-	float const val = strtof(text, &end);
+	double result = strtod(text, &end);
 	if (end == text) {
 		char const * source = Source_Of(*entryptr);
 		DebugString("INI: %s%s[%s] %s=%s is not a number; using the default.\n", source, *source ? " " : "", section, entry, text);
 		return(defvalue);
 	}
 
-	double result = val;
+	// Damage truncates its products, so dividing by 100 here would cost some hits a point.
 	if (strchr(text, '%') != NULL) {
-		result /= 100.0;
+		result *= 0.01;
 	}
 	return(result);
+}
+
+
+/// <summary>
+/// Converts yes or no, true or false, or 1 or 0 to a flag. Only the first character after any
+/// leading spaces counts, in either case.
+/// </summary>
+/// <param name="text">The text to convert. It must not be NULL.</param>
+/// <returns>The flag, or no value when the text is none of these.</returns>
+std::optional<bool> Parse_Boolean(char const * text)
+{
+	while (isspace((unsigned char)*text)) {
+		text++;
+	}
+
+	switch (toupper((unsigned char)*text)) {
+		case 'Y':
+		case 'T':
+		case '1':
+			return(true);
+
+		case 'N':
+		case 'F':
+		case '0':
+			return(false);
+	}
+	return(std::nullopt);
+}
+
+
+/// <summary>
+/// Converts a number written as a percentage or as a plain fraction to a multiplier, so that
+/// "35%" and "0.35" both give 0.35. A percentage keeps only its whole number.
+/// </summary>
+/// <param name="text">The text to convert. It must not be NULL.</param>
+/// <returns>The multiplier, or zero when the text does not start with a number.</returns>
+double Parse_Percentage(char const * text)
+{
+	// Damage truncates the product, so a narrower type or a division by 100 costs some hits a point.
+	if (strchr(text, '%') != NULL) {
+		return(atoi(text) * 0.01);
+	}
+	return(atof(text));
 }
 
 
@@ -1396,17 +1510,7 @@ bool INIClass::Get_Bool(char const * section, char const * entry, bool defvalue)
 
 	INIEntry * entryptr = Find_Entry(section, entry);
 	if (entryptr != NULL) {
-		switch (toupper((unsigned char)entryptr->Value[0])) {
-			case 'Y':
-			case 'T':
-			case '1':
-				return(true);
-
-			case 'N':
-			case 'F':
-			case '0':
-				return(false);
-		}
+		return(Parse_Boolean(entryptr->Value.c_str()).value_or(defvalue));
 	}
 	return(defvalue);
 }
@@ -1682,14 +1786,8 @@ PKey INIClass::Get_PKey(bool fast) const
 		key.Decode_Exponent(buffer);
 	}
 
-	int mlen = Get_UUBlock("PublicKey", buffer, sizeof(buffer));
-	OPENTS_IF_IO_TRACE fprintf(stderr, "[PORTKEY3] UUBlock bytes=%d first=%02X%02X%02X%02X%02X%02X%02X%02X\n",
-		mlen, (unsigned char)buffer[0], (unsigned char)buffer[1], (unsigned char)buffer[2],
-		(unsigned char)buffer[3], (unsigned char)buffer[4], (unsigned char)buffer[5],
-		(unsigned char)buffer[6], (unsigned char)buffer[7]);
+	Get_UUBlock("PublicKey", buffer, sizeof(buffer));
 	key.Decode_Modulus(buffer);
-	OPENTS_IF_IO_TRACE fprintf(stderr, "[PORTKEY3] after Decode_Modulus Plain=%d Crypt=%d\n",
-		key.Plain_Block_Size(), key.Crypt_Block_Size());
 
 	return(key);
 }

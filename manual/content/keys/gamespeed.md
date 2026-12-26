@@ -1,18 +1,33 @@
 ---
 key: GameSpeed
-summary: The pace the game is held to, counted in sixtieths of a second between frames.
+summary: The frame rate the game is held to, from 0 for the fastest to 6 for the slowest.
 see_also: [ScrollRate, DetailLevel]
 when_omitted:
   kind: value
   value: "3"
 ---
 
-A frame is not begun until the delay has run out, so a larger figure gives a slower game: `0` runs as fast as the machine manages and `3` holds the game to twenty frames a second at most. The delay governs a single player mission, a skirmish, and a network game still using the older command protocol; a network game on the current protocol turns the figure into a frame rate instead — 60 at `0`, 45 at `1`, and sixty divided by the figure above that — and runs at whichever is lower, that or the rate the machines can sustain.
+Each value holds the game to a frame rate, in frames per second. A campaign mission or skirmish uses a faster table than a multiplayer game at every value except `6`:
 
-The same figure rescales the delays that have to keep their real-world timing whatever the frame rate is — building animations, infantry sequences and the pauses between EVA reminders — so that lowering it speeds the game up without speeding those up in proportion.
+| Value | `0` | `1` | `2` | `3` | `4` | `5` | `6` |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Multiplayer game | 60 | 45 | 30 | 20 | 15 | 12 | 10 |
+| Campaign mission or skirmish | No limit | 60 | 45 | 30 | 20 | 15 | 10 |
 
-The in-game game controls dialog offers seven positions and writes the choice back to `sun.ini`, and so does the options screen. A multiplayer lobby overwrites the figure with the speed the session settled on, and the in-game speed control issues an order that changes it for every player at once.
+With no limit, the game runs as fast as the computer allows. A multiplayer game runs at its value's rate or at the rate the slowest player's computer can sustain, whichever is lower.
 
-:::danger[A negative figure divides by zero and a large one reads past a table]
-Nothing narrows the figure on the way in. `-1` makes the divisor zero and the game stops on a division fault as soon as a delay of five frames or more is rescaled, which a building animation or an EVA reminder does within moments of a scenario starting. A figure of `8` or more reads past the end of the rescaling table used for the delays shorter than that.
+The value also stretches some delays, more at faster speeds, so that they speed up less than the rest of the game. These are animations whose art sets [`Normalized=yes`](/keys/normalized/), a structure's construction and idle animations, infantry idle animations, and the pause between repeated EVA warnings that [`SpeakDelay`](/keys/speakdelay/) sets.
+
+The game controls dialog offers `0` through `6`. Confirming the dialog saves the player's speed setting to `sun.ini`. Outside a game the dialog shows this setting. During a game it shows the speed the game plays at, or the player's pick while that order waits to take effect. A value of `7` set in `sun.ini` gives the same frame rate as `0`.
+
+A campaign mission started from the main menu plays at this value. A skirmish plays at the speed chosen in its setup screen, and that choice replaces the value. A multiplayer game plays at the speed the host chooses in its setup screen and leaves the value alone. The skirmish setup screen and the host's multiplayer setup screen start at this value, or at `0` or `6` when the value is below `0` or above `6`.
+
+A game started from [`SPAWN.INI`](/formats/spawn-ini/) plays at the speed that file sets and leaves the value alone. A resumed game against other machines is the exception: it starts at the speed it was saved with, and the lowest seat's file then sets the speed, as [Resuming a saved game](/formats/spawn-ini/#resuming-a-saved-game) describes.
+
+A speed picked in the game controls dialog during a game is sent as an order. In a campaign mission or skirmish, it takes effect after the next frame and replaces the value, including in one started from `SPAWN.INI`. In a multiplayer game, it changes the speed for every player and leaves the value alone.
+
+During a campaign mission or skirmish, [Increase Game Speed](/commands/increasegamespeed/) and [Decrease Game Speed](/commands/decreasegamespeed/) update the player's speed setting whenever they change the game speed. The next settings save writes that value to `sun.ini`.
+
+:::danger[Keep GameSpeed between 0 and 7]
+The game does not range-check the value it reads from `sun.ini`. With `-1`, the game crashes with a division by zero the first time it stretches a delay of five frames or more, which a structure's animation or an EVA warning can do early in a mission. Any other value below `0` or above `7` reads outside the table the game uses to stretch delays shorter than five frames, so those delays take arbitrary lengths. A value below `-1` also turns delays of five frames or more into negative or zero lengths. The animations they time then advance every frame or stop, and repeated EVA warnings play with no pause.
 :::

@@ -55,7 +55,6 @@
 #include "_tooltip.h"
 #include "_xmouse.h"
 #include "bench.h"
-#include "cctooltip.h"
 #include "gadget.h"
 #include "goptions.h"
 #include "keyboard.h"
@@ -63,11 +62,14 @@
 #include "session.h"
 #include "surface.h"
 #include "tactical.h"
+#include "uitooltip.h"
 #include "video.h"
 
 #include "bench.hh"
 
 #include <algorithm>
+
+void Multiplayer_Debug_Print(void);
 
 GadgetClass * GScreenClass::Buttons = NULL;
 
@@ -413,6 +415,9 @@ void GScreenClass::Render(void)
 	**	This way, they'll Blit along with the rest of the map.
 	*/
 	Session.Messages.Draw();
+	if (Session.ShowInternetDebug) {
+		Multiplayer_Debug_Print();
+	}
 
 	if (ToolTips != NULL) {
 		ToolTips->Draw_Current();
@@ -447,27 +452,6 @@ void GScreenClass::Blit_Display(void)
 	BStart(BENCH_BLIT_DISPLAY);
 	Update_Visible_Surface(CompositeSurface, NULL);
 	BEnd(BENCH_BLIT_DISPLAY);
-}
-
-
-/// <summary>
-/// Repaints the dialog controls that the last frame drew over.
-/// The dialogs are ordinary child windows that paint themselves onto the game's own
-/// surfaces, so a frame put on top of them takes their pixels with it. Windows is asked
-/// to repaint them straight away, and the controls are grandchildren of the main window
-/// rather than children, so the whole subtree has to be included.
-/// </summary>
-void Heal_Dialog_Controls(void)
-{
-	if (_dialog_count <= 0 || MainWindow == NULL) {
-		return;
-	}
-
-	for (HWND child = GetWindow(MainWindow, GW_CHILD); child != NULL; child = GetWindow(child, GW_HWNDNEXT)) {
-		if (IsWindowVisible(child)) {
-			RedrawWindow(child, NULL, NULL, RDW_INVALIDATE|RDW_UPDATENOW|RDW_ERASE|RDW_ALLCHILDREN);
-		}
-	}
 }
 
 
@@ -578,7 +562,6 @@ void Update_Visible_Surface(Surface *surface, Rect *rect)
 	 */
 	VisibleSurface->Blit_From(dest_rect, *surface, src_rect, false, true);
 
-	Heal_Dialog_Controls();
 	Video_Present_If_Dirty();
 }
 

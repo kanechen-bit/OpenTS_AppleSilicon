@@ -133,23 +133,14 @@ class TActionClass : public AbstractClass
 			VoxelAnimType				VAnim;
 			CrateType					Crate;
 			bool						Bool;		// Boolean value.
-			/*
-			 *	Fixed width: the whole union is written to the save stream with
-			 *	Serialize_Bytes(&Data, sizeof(Data)), and TActionClass::operator==
-			 *	memcmp()s the entire object. A bare 'long' is 4 bytes on Win32 but
-			 *	8 on LP64, which would both change the save layout and leave the
-			 *	upper half of the union as uninitialised padding for memcmp to
-			 *	compare. int32_t keeps the union 4 bytes everywhere and matches
-			 *	TEventClass::Data.Value, which already uses a 32-bit type.
-			 */
-			int32_t						Value;
+			int							Value;
 			float						Float;
 		} Data;
 
 		TActionClass(void);
 		virtual ~TActionClass(void) override;
 
-		virtual HRESULT STDMETHODCALLTYPE GetClassID(CLSID * retval) override;
+		virtual ClassID Class_ID(void) const override;
 
 		virtual void Serialize(SaveStreamClass & stream) override;
 

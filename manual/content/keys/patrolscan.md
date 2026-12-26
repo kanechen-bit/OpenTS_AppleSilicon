@@ -1,16 +1,20 @@
 ---
 key: PatrolScan
 summary: How often a patrolling team looks around for something to attack.
-see_also: ["system:target-selection"]
+see_also: [LeadershipRating, "system:target-selection"]
 when_omitted:
   kind: value
   value: ".016"
 ---
 
-The value is given in minutes and turned into a whole number of frames, so the default is 14 frames at 900 frames to the game minute. It is consulted by one thing only: the [Patrol to waypoint...](/mapping/missions/tmission-patrol/) team mission, which on each qualifying frame asks its leader for the greatest threat within the leader's own [`GuardRange`](/keys/guardrange/), falling back on its weapon range only where that setting is zero, and turns the patrol into an attack when it finds one. Finding nothing puts the team back on course for its waypoint.
+The value is in minutes and becomes a whole number of frames, so the default is 14 frames at 900 frames to the game minute. Only the [Patrol to waypoint...](/mapping/missions/tmission-patrol/) team mission reads it.
 
-The interval is measured against the game frame rather than against each team's own clock, so every patrolling team in the scenario scans on the same frames.
+At each interval, a patrolling team looks for the greatest threat within its leader's [`GuardRange`](/keys/guardrange/), or within the leader's weapon range when `GuardRange` is zero. If it finds one, the team attacks it. If it finds none, the team drops any target it was attacking and continues toward its waypoint.
 
-:::danger[An interval shorter than one frame divides by zero]
-The frame counter is divided by the interval without any check that the interval is at least one. `PatrolScan=0`, and any value smaller in magnitude than `1/900`, which is about `0.0011`, leaves it at zero once multiplied out and truncated, and the first team to reach a Patrol mission divides by zero.
+[The team leader](/systems/ai-team-execution/#the-team-leader) explains which member leads.
+
+The interval counts game frames, not the time since each team started patrolling, so every patrolling team in the scenario scans on the same frames.
+
+:::danger[Keep the interval at one frame or more]
+`PatrolScan=0`, or any value closer to zero than `1/900` (about `0.0011`), gives an interval of zero frames. The game then crashes with a divide by zero the first time any team runs a Patrol mission.
 :::

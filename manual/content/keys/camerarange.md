@@ -8,4 +8,4 @@ when_omitted:
   value: "9"
 ---
 
-The value is written in cells and converted to leptons as it is read. Nothing reads it back and nothing falls back to it. The camera-weapon branch its name fits — an aircraft revealing ground instead of firing — is compiled out of the game, and that branch reveals a hard-coded nine cells rather than consulting this value.
+The game reads this distance, in cells, and never uses it. The name refers to an aircraft whose [`Camera=yes`](/keys/camera/) weapon reveals the ground below it instead of firing. That behavior is compiled out of the game, and even there it revealed a fixed nine cells without reading this key.

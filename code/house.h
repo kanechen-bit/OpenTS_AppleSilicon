@@ -39,7 +39,10 @@
 #include "credits.h"
 #include "dropship.h"
 #include "ftimer.h"
+#include "houseprod.h"
+#include "houseset.h"
 #include "object.h"
+#include "prodqueue.h"
 #include "region.h"
 #include "rgb.h"
 #include "storage.h"
@@ -50,6 +53,7 @@
 
 #include "aircraft.hh"
 #include "diff.hh"
+#include "exitresult.hh"
 #include "house.hh"
 #include "infantry.hh"
 #include "prodfail.hh"
@@ -59,10 +63,13 @@
 #include "state.hh"
 #include "struct.hh"
 #include "super.hh"
+#include "tevent.hh"
 #include "tiberium.hh"
 #include "unit.hh"
 #include "urgency.hh"
 #include "zone.hh"
+
+#include <vector>
 
 template<class T> class DynamicVectorClass;
 class TriggerClass;
@@ -113,7 +120,7 @@ class HouseStaticClass {
 		**	start. Various forces during play may adjust the ally state
 		**	of this house.
 		*/
-		int Allies;
+		HouseSet Allies;
 
 		/*
 		**	This records the initial credits assigned to this house when the scenario
@@ -475,6 +482,9 @@ class HouseClass : public AbstractClass
 		int CurInfantry;
 		int CurAircraft;
 
+		// The vehicles counted in CurUnits whose movement zone is water-only.
+		int CurNaval;
+
 		/*
 		**	This is the running total of the number of credits this house has accumulated.
 		*/
@@ -482,9 +492,6 @@ class HouseClass : public AbstractClass
 		int Credits;
 		int Capacity;
 		StorageClass Weed;
-
-		/// Unused
-		int field_1BC;
 
 		/*
 		**	Stuff to keep track of the total number of units built by this house.
@@ -513,30 +520,12 @@ class HouseClass : public AbstractClass
 		UnitTrackerClass * TotalCrates;
 
 		/*
-		**	Records the number of infantry and vehicle factories active. This value is
-		**	used to regulate the speed of production.
-		*/
-		int AircraftFactories;
-		int InfantryFactories;
-		int UnitFactories;
-		int BuildingFactories;
-
-		/*
 		**	This is the accumulation of the total power and drain factors. From these
 		**	values a ratio can be derived. This ratio is used to control the rate
 		**	of building decay.
 		*/
 		int Power;					// Current power output.
 		int Drain;					// Power consumption.
-
-		/*
-		**	For human controlled houses, only one type of unit can be produced
-		**	at any one instant. These factory objects control this production.
-		*/
-		FactoryClass * AircraftFactory;
-		FactoryClass * InfantryFactory;
-		FactoryClass * UnitFactory;
-		FactoryClass * BuildingFactory;
 
 		/*
 		**	This target value specifies where the flag is located. It might be a cell
@@ -554,9 +543,9 @@ class HouseClass : public AbstractClass
 		**	For multiplayer games, each house needs to keep track of how many
 		**	objects of each other house they've killed.
 		*/
-		int UnitsKilled[20];
+		int UnitsKilled[HOUSE_MAX];
 		int UnitsLost;
-		int BuildingsKilled[20];
+		int BuildingsKilled[HOUSE_MAX];
 		int BuildingsLost;
 
 		/*
@@ -585,7 +574,7 @@ class HouseClass : public AbstractClass
 				stream.Serialize(ArmorDefense);
 				stream.Serialize(InfantryDefense);
 			}
-		} ZoneInfo[ZONE_COUNT];
+		} ZoneInfo[ZONE_COUNT] = {};
 
 		/*
 		**	This records information about the last time a building of this
@@ -607,7 +596,7 @@ class HouseClass : public AbstractClass
 		**	This is used for the other side to be able to update their radar
 		**	map based on the cells that this house's units reveal.
 		*/
-		int RadarSpied;
+		HouseSet RadarSpied;
 
 		/*
 		**	Running score, based on units destroyed and units lost.
@@ -654,21 +643,7 @@ class HouseClass : public AbstractClass
 		**	When this timer expires, send most of this house's units in an
 		**	attack.
 		*/
-		struct AttackStruct {
-			CDTimerClass<FrameTimerClass> Timer;
-
-			/// Unused
-			unsigned InitialAttack;
-			AttackStruct(void) { InitialAttack = 0; }
-
-			// Carries the all out attack schedule to or from a save game.
-			template<typename S>
-			void Serialize(S & stream)
-			{
-				stream.Serialize(Timer);
-				stream.Serialize(InitialAttack);
-			}
-		} Attack;
+		CDTimerClass<FrameTimerClass> Attack;
 
 	public:
 		/*
@@ -698,16 +673,8 @@ class HouseClass : public AbstractClass
 		CDTimerClass<FrameTimerClass> AITimer;
 		CDTimerClass<FrameTimerClass> PickEnemyTimer;
 
-		/*
-		**	This elaborates the suggested objects to construct. When the specified object
-		**	is constructed, then this corresponding value will be reset to nill state. The
-		**	expert system decides what should be produced, and then records the
-		**	recommendation in these variables.
-		*/
-		StructType BuildStructure;
-		UnitType BuildUnit;
-		InfantryType BuildInfantry;
-		AircraftType BuildAircraft;
+		// Started when a computer shipyard site search fails; until it expires, shipyard nodes without a cell are skipped.
+		CDTimerClass<FrameTimerClass> NavalYardTimer;
 
 		/*
 		 * This is the percent chance (0 - 100) that the house will consider its AI triggers
@@ -735,13 +702,11 @@ class HouseClass : public AbstractClass
 		HouseClass(HouseTypeClass const * type = NULL);
 		virtual ~HouseClass(void) override;
 
-		virtual HRESULT STDMETHODCALLTYPE GetClassID(CLSID * retval) override;
-		virtual HRESULT STDMETHODCALLTYPE Load(IStream * stream) override;
+		virtual ClassID Class_ID(void) const override;
+		virtual bool Load(SaveStreamClass & stream) override;
 
 		virtual void Serialize(SaveStreamClass & stream) override;
 
-		virtual ULONG STDMETHODCALLTYPE AddRef(void) override;
-		virtual ULONG STDMETHODCALLTYPE Release(void) override;
 
 		int Available_Money(void);
 		int Available_Storage(void);
@@ -759,12 +724,20 @@ class HouseClass : public AbstractClass
 		*/
 		Cell Random_Cell_In_Zone(ZoneType zone) const;
 		static void Computer_Paranoid(void);
-		bool Is_Allowed_To_Ally(HouseClass * house) const;
+		bool Is_Allowed_To_Ally(HouseClass const * house) const;
+		bool Can_Change_Alliance(HouseClass const * house) const;
+		bool Can_Order_Production(TechnoTypeClass const * type) const;
+		bool Can_Sell_Wall(Cell const & cell) const;
+		bool Can_See_Target(ObjectClass const * object) const;
+		bool Can_Grant_Control(HouseClass const * house) const;
+		bool Grants_Control_To(HouseClass const * house) const;
+		bool Is_Player_Commanded(void) const;
+		bool Toggle_Control_Grant(HouseClass const * house);
+		void End_Control_Grants(HouseClass * house);
+		int Total_Kills(void) const;
 		void Super_Weapon_Handler(void);
-		int * Factory_Counter(RTTIType rtti);
-		int Factory_Count(RTTIType rtti) const;
 		DiffType Assign_Handicap(DiffType handicap);
-		AbstractClass * Find_Juicy_Target(Coord const & coord) const;
+		AbstractClass * Find_Juicy_Target(TechnoClass const * attacker) const;
 		Cell Where_To_Go(FootClass const * object) const;
 		Cell Zone_Cell(ZoneType zone) const;
 		ZoneType Which_Zone(Coord const & coord) const;
@@ -772,9 +745,10 @@ class HouseClass : public AbstractClass
 		ZoneType Which_Zone(Cell const & cell) const;
 		Cell Find_Cell_In_Zone(TechnoClass const * techno, ZoneType zone) const;
 		ProdFailType Begin_Production(RTTIType type, int id, bool resume=false);
-		ProdFailType Suspend_Production(RTTIType type);
-		ProdFailType Abandon_Production(RTTIType type, int id);
-		bool Place_Object(RTTIType type, Cell const & cell);
+		ProdFailType Suspend_Production(ProductionQueueType queue);
+		ProdFailType Abandon_Production(ProductionQueueType queue, int id);
+		bool Place_Object(ProductionQueueType queue, Cell const & cell);
+		void Place_Finished_Objects(void);
 		bool Manual_Place(BuildingClass * builder, BuildingClass * object);
 		void Just_Built(TechnoClass * product);
 		void Special_Weapon_AI(SuperWeaponType id);
@@ -804,8 +778,11 @@ class HouseClass : public AbstractClass
 		bool Is_Ally(ObjectClass const * object) const;
 		bool Is_Ally(AbstractClass const * target) const;
 		bool Shares_View_With(HouseClass const * house) const;
+		bool Sees_Whole_Map(void) const;
+		HouseClass * Player_View(void) const;
+		bool Is_Player_View(void) const;
 #ifdef _DEBUG
-		void Debug_Dump(MonoClass *mono) const;
+		void Debug_Dump(MonoClass *mono) const override;
 		void Print_Zone_Stats(int x, int y, ZoneType zone, MonoClass * mono) const;
 #endif
 		virtual void AI(void) override;
@@ -828,6 +805,9 @@ class HouseClass : public AbstractClass
 		static int Base_Cell_Weight_By_Defense_Coverage(HouseClass const & house, Cell const & cell, int tie_breaker, int context);
 		Cell Where_To_Place_Upgrade(BuildingTypeClass const * upgrade) const;
 		Cell Where_To_Place_Building(BuildingTypeClass *buildingtype, int (*func)(HouseClass const &, Cell const &, int, int), int context);
+		Cell Where_To_Place_Naval_Yard(BuildingTypeClass const * type);
+		bool Is_Naval_Yard_Site(BuildingTypeClass const * type, Cell const & cell);
+		BaseNodeClass * AI_Next_Buildable(void);
 		void Calculate_Defense_Values(BuildingClass const * building, int value, int * values, Rect const & area) const;
 		DynamicVectorClass<BuildingTypeClass *> Get_Anti_Air_Defense_Buildings(DynamicVectorClass<BuildingTypeClass const *> & owned) const;
 		DynamicVectorClass<BuildingTypeClass *> Get_Anti_Armor_Defense_Buildings(DynamicVectorClass<BuildingTypeClass const *> & owned) const;
@@ -835,12 +815,19 @@ class HouseClass : public AbstractClass
 
 		void Recalc_Power_Drain(void);
 		void Recalc_Radar_Availability(void);
+		bool Can_Use_Radar(void);
 
 		void Update_Present_Super_Weapons(void);
 		void Enable_Available_Super_Weapons(void);
 
 		void Calculate_Enemy_Predictions(void);
-		bool AI_Build_Defense(int nodeid, DynamicVectorClass<Cell> * cells);
+		// What AI_Build_Defense did with a base node that calls for a defense.
+		enum DefenseFillType {
+			DEFENSE_FILLED,
+			DEFENSE_WAITING,
+			DEFENSE_UNAVAILABLE
+		};
+		DefenseFillType AI_Build_Defense(int nodeid, DynamicVectorClass<Cell> * cells, DynamicVectorClass<BuildingTypeClass const *> * ahead = NULL);
 		void AI_Build_Wall(void);
 
 		void Clear_Anger(HouseClass const * house);
@@ -860,28 +847,26 @@ class HouseClass : public AbstractClass
 		bool Can_Add_Waypoint_To_Path(void) const;
 
 		// Factory controls.
-		FactoryClass * Fetch_Factory(RTTIType rtti) const;
-		void Set_Factory(RTTIType rtti, FactoryClass * factory);
+		void Factory_AI(BuildingClass * structure, ProductionQueueType queue);
 		void Update_Production_Mode(RTTIType type);
 		void Production_Status_Changed(void) {IsRecalcNeeded = true;}
 
 		int Can_Build(ObjectTypeClass const * type, bool illegal, bool nofactory) const;
 		FactoryClass * Factory_Producing_This(ObjectTypeClass const * object) const;
 
-		TechnoTypeClass const * Suggest_New_Object(RTTIType objectype, bool kennel=false) const;
-		BuildingTypeClass const * Suggest_New_Building(void) const;
 		void Recalc_Center(void);
 		bool Does_Enemy_Building_Exist(StructType) const;
-		void Harvested(int tiberium, TiberiumType slot);
+		void Harvested(int tiberium, TiberiumType slot, IncomeType income);
 		void Harvested_Weed(int weed, int slot);
 		void Spend_Money(int money);
-		void Refund_Money(int money);
+		void Refund_Money(int money, IncomeType income);
 		void Attacked(BuildingClass * source);
 		void Adjust_Power(int adjust);
 		void Adjust_Drain(int adjust);
 		void Update_Spied_Radar(HouseClass * house);
 		void Update_Spied_Power_Plants(void);
-		void Update_Factories(RTTIType rtti);
+		void Update_Factories(ProductionQueueType queue);
+		void Update_Factories(BuildingTypeClass const & factory);
 		double Power_Fraction(void) const;
 		double Tiberium_Fraction(void) const;
 		double Weed_Fraction(void) const;
@@ -937,7 +922,7 @@ class HouseClass : public AbstractClass
 		/*
 		**	Special house actions.
 		*/
-		void Detach(AbstractClass const * target, bool all);
+		void Detach(AbstractClass const * target, bool all) override;
 
 		/*
 		 * These are the three loadouts the player fills in on the dropship screen; a dropship
@@ -951,9 +936,6 @@ class HouseClass : public AbstractClass
 		 */
 		int CurrentDropship;
 
-		/// Unused
-		bool HasCloakGenerator;
-
 		/*
 		 * This is the color that identifies this house on the radar, derived from its color
 		 * scheme in the pixel format the display is currently running in.
@@ -966,6 +948,9 @@ class HouseClass : public AbstractClass
 		 * and the cells it intends to put them in.
 		 */
 		BaseClass Base;
+
+		// This house's productions in progress, factory buildings and computer build choices.
+		HouseProductionClass Production{*this};
 
 		/*
 		 * These flags are raised whenever something might have changed this house's power
@@ -1011,17 +996,30 @@ class HouseClass : public AbstractClass
 
 	private:
 		void Silo_Redraw_Check(int oldtib, int oldcap);
+		void Spring_House_Tags(TEventType event);
 		int AI_Building(void);
 		int AI_Unit(void);
 		int AI_Infantry(void);
 		int AI_Aircraft(void);
+		void AI_Choose_Mobile(RTTIType kind, std::vector<int> const & counter, std::vector<int> const & value);
+		bool Has_Factory_For(ProductionQueueType queue) const;
+		bool Needs_Build_Choice(RTTIType kind) const;
+		bool AI_Needs_Power_First(BuildingTypeClass * type) const;
+		bool AI_Can_Start_Ahead(BuildingTypeClass * type, DynamicVectorClass<BuildingTypeClass const *> & owned);
+		bool Is_Waiting_Naval_Node(BaseNodeClass const & node) const;
+		void AI_Fill_Free_Queues(void);
+		bool AI_Site_Naval_Node(BaseNodeClass * node);
+		ExitResultType Exit_Object(TechnoClass * product);
 
 		/*
 		**	This is a bit field record of all the other houses that are allies with
 		**	this house. It is presumed that any house that isn't an ally, is therefore
 		**	an enemy. A house is always considered allied with itself.
 		*/
-		unsigned Allies;
+		HouseSet Allies;
+
+		// The houses whose players may order this house's units under shared control.
+		HouseSet ControlGrantees;
 
 		/*
 		**	General low-power related damaged is doled out whenever this timer
@@ -1060,8 +1058,6 @@ class HouseClass : public AbstractClass
 			BuildChoiceClass(UrgencyType urgency=URGENCY_NONE, StructType structure=STRUCT_NONE) : Urgency(urgency), Structure(structure) {};
 			bool operator==(BuildChoiceClass const & ) const {return(false);}
 			bool operator!=(BuildChoiceClass const & ) const {return(true);}
-			HRESULT Save(IStream *) const {return(S_OK);};
-			HRESULT Load(IStream *) {return(S_OK);};
 		};
 
 		static DynamicVectorClass<BuildChoiceClass *> BuildChoice;
@@ -1093,6 +1089,7 @@ class HouseClass : public AbstractClass
 		int QuantityU(int index) {return(UQuantity.Value(index));}
 		int QuantityI(int index) {return(IQuantity.Value(index));}
 		int QuantityA(int index) {return(AQuantity.Value(index));}
+		int CurLand(void) const {return(CurUnits - CurNaval);}
 
 		/*
 		 * Pointer to the coverage grid, over Base.BaseAreaRect, for the kind of defense being
@@ -1100,20 +1097,11 @@ class HouseClass : public AbstractClass
 		 */
 		int *BaseAreaMap;
 
-		/// Unused
-		int field_10E20;
-
-		/// Unused
-		double field_10E28;
-
 		/*
 		 * This scales the number of base defenses the computer plans against the value of the
 		 * base it is protecting. It is left at 1.0 throughout, so cost alone decides.
 		 */
 		double DefenseCostMultiplier;
-
-		/// Unused
-		int field_10E38;
 
 		/*
 		 * These are the shares of armor, air and infantry the house expects the enemy to

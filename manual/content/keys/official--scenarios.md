@@ -1,13 +1,12 @@
 ---
 key: Official
 scope: scenarios
-label: Unused copy
-no_effect: true
+label: When the value is read
 when_omitted:
   kind: value
   value: "no"
 ---
 
-The entry is read a first time at the very start of the scenario load, before the theater is chosen or the rules are prepared. That copy is placed in a local variable, immediately assigned to itself to keep the compiler quiet, and never looked at again; no gameplay path reads it.
+The value applies only in a multiplayer or skirmish game. A campaign mission ignores it.
 
-The copy that does decide something is [read again much later](/keys/official/#scope-scenarios-2), from the same assignment.
+The value is read twice while the scenario loads, and both reads apply the [starting-point rule](/keys/official/#scope-scenarios-2). The first read settles which waypoint each house starts at as soon as the map's waypoints are read, before the map's objects. The second read comes when the starting units are placed, which is also when a house left without a waypoint is given open ground. Houses keep the positions they already hold, so the second read changes nothing on a map read from a file.

@@ -60,7 +60,10 @@
 #include "threat.hh"
 #include "zgrad.hh"
 
+#include <cstdint>
 
+
+class DepthShapeClass;
 class ParticleSystemClass;
 class WaveClass;
 class WeaponTypeClass;
@@ -123,13 +126,13 @@ class TechnoClass :	public RadioClass,
 		**	This is a list of bits of which houses are spying on this building,
 		**	if in fact this is a building.
 		*/
-		unsigned SpiedBy;
+		HouseSet SpiedBy;
 
 		/*
-		**	If this object is part of a pseudo-team that the player is managing, then
-		**	this will be set to the team number (0 - 9). If it is not part of any
-		**	pseudo-team, then the number will be -1.
-		*/
+		 * This is the group number the scenario gave the object: from the map, a trigger
+		 * action, or the team that recruited it. Teams recruit by it and triggers wake objects
+		 * by it. It is -1 when the object belongs to no group.
+		 */
 		int Group;
 
 		/*
@@ -298,10 +301,14 @@ class TechnoClass :	public RadioClass,
 
 		/*
 		 * If this object is sinking out of sight, as a vehicle does when it breaks through the
-		 * ice, then this flag will be true. A sinking object keels forward, is clipped off at
-		 * the waterline, and is stunned so that it takes no further orders on the way down.
+		 * ice or is destroyed on water, then this flag will be true. A sinking object keels
+		 * forward, is clipped off at the waterline, and is stunned so that it takes no further
+		 * orders on the way down.
 		 */
 		bool IsSinking;
+
+		// True when a destroyed vehicle sinks as a ship does; its loss was recorded when it was destroyed.
+		bool IsSinkingFromDeath;
 
 		/*
 		 * If this object should call the rest of its base to its aid when attacked, then this flag
@@ -329,6 +336,9 @@ class TechnoClass :	public RadioClass,
 		**	be set to true.
 		*/
 		bool IsCloakable;
+
+		// True while this object's coverage is counted on the map.
+		bool IsSensing;
 
 		/*
 		**	If this object is designated as special then this flag will be true. For
@@ -381,12 +391,7 @@ class TechnoClass :	public RadioClass,
 		**	or not. This is because the state of discovery can often control how the object
 		**	behaves. In addition, this fact is used in radar and user I/O processing.
 		*/
-		bool IsDiscoveredByPlayer;
-
-		/*
-		**	This is used to control the computer recognizing this object.
-		*/
-		bool IsDiscoveredByComputer;
+		HouseSet DiscoveredBy;
 
 		/*
 		**	Some game objects can be of the "lemon" variety. This means that they take damage
@@ -394,27 +399,16 @@ class TechnoClass :	public RadioClass,
 		*/
 		bool IsALemon;
 
-		/// Unused
-		unsigned char UnusedCooldown;
-
-		/// Unused
-		unsigned char Unused1;
-
 		/*
 		 * This is the bonus added to this object's sight range, expressed as a percentage of
 		 * the range its type normally has. An object standing high up can see further, so the
-		 * bonus is derived from its height each time it looks, and a bonus that has grown since
-		 * the last look forces a full reveal rather than an incremental one.
+		 * bonus is derived from its height each time it looks.
 		 */
-		char SightIncrease;
+		int SightIncrease;
 
-		/*
-		 * These flags control whether this object may be drafted into a team. Both are true by
-		 * default and both travel with the object in the scenario, so a map can hold a
-		 * particular unit back from teams without changing its type.
-		 */
-		bool IsTeamRecruitable;			/// For teams built from a team type.
-		bool IsAutocreateRecruitable;	/// For teams the computer autocreates.
+		// Both recruitment permissions default to true and can be set per object in the map.
+		bool IsTeamRecruitable;			// Required by teams whose TeamType currently has Autocreate=no.
+		bool IsAutocreateRecruitable;	// Required by teams whose TeamType currently has Autocreate=yes.
 
 		/*
 		 * If this object is currently listed in the radar's tracking table, then this flag will
@@ -470,14 +464,14 @@ class TechnoClass :	public RadioClass,
 		 * object. A house that has limpeted an object sees whatever that object sees, so the
 		 * drone serves as a spy that travels along with its victim.
 		 */
-		unsigned LimpetType;
+		HouseSet LimpetType;
 
 		/*
 		 * This is the speed penalty imposed by an attached limpet drone, expressed as a
 		 * fraction of the object's normal speed. It slows the rate at which the body and
 		 * turret turn as well, so a limpeted vehicle is sluggish as well as watched.
 		 */
-		float LimpetSpeedFactor;
+		float LimpetSpeedFactor = 0.0f;
 
 		/*---------------------------------------------------------------------
 		**	Constructors, Destructors, and overloaded operators.
@@ -517,6 +511,14 @@ class TechnoClass :	public RadioClass,
 		virtual int How_Many_Survivors(void) const;
 		virtual void Scatter_Incoming_Infantry(void) const;
 		int What_Weapon_Should_I_Use(AbstractClass * target) const;
+		virtual int Weapon_Slot_Count(void) const;
+		bool Weapon_May_Hit(AbstractClass const * target, int which) const;
+		bool Has_Weapon_That_May_Hit(AbstractClass const * target) const;
+		virtual bool Engages_Without_Firing(AbstractClass const * target) const;
+		bool May_Never_Hit(AbstractClass const * target) const;
+		bool May_Acquire(TechnoClass const * target) const;
+		bool May_Retaliate_Against(TechnoClass const * target) const;
+		virtual TargetKindType Target_Kind(void) const override;
 		virtual int Get_Collateral_Damage(void) const;
 		virtual int Get_Z_Adjust(void) const;
 		bool Is_Z_Fudge_Bridge(void) const;
@@ -526,7 +528,8 @@ class TechnoClass :	public RadioClass,
 		int Get_Z_Fudge_Cliff(void) const;
 		virtual ZGradientType Get_Z_Gradient(void) const {return(ZGRAD_90DEG);}
 
-		virtual BuildingClass * Find_Docking_Bay(BuildingTypeClass const * b, bool friendly = false, bool evenoccupied = false) const;
+		virtual BuildingClass * Find_Docking_Bay(BuildingTypeClass const * b, bool friendly = false, bool unoccupied = false) const;
+		BuildingClass * Find_Docking_Bay(TypeList<BuildingTypeClass const *> const & list, bool friendly = false, bool unoccupied = false, int * distance = NULL) const;
 		virtual Cell Find_Exit_Cell(TechnoClass const * techno) const;
 		virtual Coord Turret_Coord(int which=0) const;
 		virtual FacingType Desired_Load_Dir(ObjectClass * , Cell & moveto) const;
@@ -544,6 +547,12 @@ class TechnoClass :	public RadioClass,
 		virtual bool Is_Radar_Visible(DetectedType & detected) const;
 		virtual bool Is_Sensed_By_Player(void) const;
 		virtual bool Is_Sensed_By_House(HouseClass const * house) const;
+		virtual int Sensor_Radius(void) const;
+		virtual bool Can_Sense(void) const;
+		void Enable_Sensors(void);
+		void Refresh_Sensors(void);
+		void Disable_Sensors(void);
+		void Move_Sensors(Cell const & previous);
 		virtual bool Is_Renovator(void) const;
 		virtual void Advance_Waypoint_Path(void);
 
@@ -594,8 +603,10 @@ class TechnoClass :	public RadioClass,
 		virtual void Reduce_Ammunition(void);
 		virtual bool Target_Something_Nearby(Coord const & coord, ThreatType threat=THREAT_NORMAL);
 		virtual void Stun(void);
-		virtual bool In_Range(Coord const & coord, int which=0) const override;
-		virtual bool In_Range(AbstractClass * target, int which=0) const;
+		virtual bool In_Range(Coord const & coord, int which) const override;
+		bool In_Range(Coord const & coord) const;
+		bool In_Range(AbstractClass * target) const;
+		virtual bool In_Range(AbstractClass * target, int which) const;
 		virtual void Death_Announcement(TechnoClass const * source=0) const = 0;
 		virtual FireErrorType Can_Fire(AbstractClass * target, int which=0) const;
 		virtual AbstractClass * Greatest_Threat(ThreatType threat, Coord const & coord, bool) const;
@@ -605,20 +616,25 @@ class TechnoClass :	public RadioClass,
 		virtual BulletClass * Fire_At(AbstractClass * target, int which=0);
 		virtual int Weapon_Range(int which) const override;
 		virtual bool Captured(HouseClass * newowner);
-		void Set_Owner(HouseClass * newowner);
+		virtual void Set_Owner(HouseClass * newowner);
 		virtual void Laser_Zap(AbstractClass * target, int which, WeaponTypeClass const * weapon, Coord const & source_coord);
 		virtual void Rock(Coord const & coord, float force);
 		virtual WeaponDataStruct const * Get_Class_Weapon_Data(int which=0) const;
 		virtual bool Is_Turret_Equipped(void) const;
 		int Get_Sight_Bonus(Coord const & coord);
+		int Get_Sight_Range_Total(bool calculate_height) const;
+		int Get_Sight_Range() const;
 		static void Remove_Target(AbstractClass * target);
 		bool Has_Ability(AbilityType ability) const;
 		bool Should_Use_High_Arc(int which) const;
 		double Target_Threat(TechnoClass * target, Coord const & firing_coord = COORD_NONE) const;
 
 		virtual ResultType Take_Damage(int & damage, int distance, WarheadTypeClass const * warhead, TechnoClass * source=0, bool forced=false, bool=false) override;
+		bool Should_Take_Damage(const TechnoClass * source, const WarheadTypeClass * warhead);
+
 		bool Evaluate_Cell(ThreatType method, int mask, Cell const & cell, int range, TechnoClass const ** object, int & value, int zone=0) const;
 		bool Evaluate_Object(ThreatType method, int mask, int range, TechnoClass const * object, int & value, int zone=-1, Coord const & coord=COORD_NONE) const;
+		bool Can_Target_Outside_Zone(TechnoClass const * object, int zone) const;
 		int Evaluate_Just_Cell(Cell const & cell) const;
 
 		void Assign_Archive_Target(AbstractClass * target);
@@ -654,7 +670,7 @@ class TechnoClass :	public RadioClass,
 		**	Display and rendering support functionality. Supports imagery and how
 		**	object interacts with the map and thus indirectly controls rendering.
 		*/
-		void Techno_Draw_Object(ShapeSet const * shapefile, int shapenum, Point2D const & drawpoint, Rect const & rect, Dir256 rotation=DIR_N, int scale=0x0100, int zadjust=0, ZGradientType zgrad=ZGRAD_GROUND, bool=false, int brightness=0, ShapeSet const * zshapefile=0, int zshapenum=0, Point2D zoff = Point2D(0,0), ShapeFlags_Type negflags=SHAPE_NORMAL) const;
+		void Techno_Draw_Object(ShapeSet const * shapefile, int shapenum, Point2D const & drawpoint, Rect const & rect, Dir256 rotation=DIR_N, int scale=0x0100, int zadjust=0, ZGradientType zgrad=ZGRAD_GROUND, bool=false, int brightness=0, DepthShapeClass * zshape=NULL, Point2D zoff = Point2D(0,0), ShapeFlags_Type negflags=SHAPE_NORMAL) const;
 
 		virtual void Draw_Pre_Render(Point2D const & point, Rect const & cliprect) const override;
 		virtual void Draw_Post_Render(Point2D const & point, Rect const & cliprect) const override;
@@ -675,6 +691,7 @@ class TechnoClass :	public RadioClass,
 		virtual void Draw_Insignia(Point2D const & bottomleft, Point2D const & center, Rect const & rect) const;
 		virtual void Draw_Text_Overlay(Point2D const & point1, Point2D const & point2, Rect const & rect) const;
 		virtual void Hidden(void) override;
+		void Forget_Human_Discovery(void);
 		virtual bool Mark(MarkType mark=MARK_CHANGE) override;
 		virtual int Exit_Object(TechnoClass *) override;
 		virtual void Do_Uncloak(bool silent=false);
@@ -695,7 +712,7 @@ class TechnoClass :	public RadioClass,
 		virtual void Assign_Destination(AbstractClass * target, bool = true);
 		virtual void Per_Cell_Process(PCPType why) override;
 		virtual bool Enter_Idle_Mode(bool initial=false, bool = true);
-		virtual void Look(bool incremental=false, bool dontmap=false) override;
+		virtual void Look(bool dontmap=false) override;
 		virtual void Radar_Track(void);
 		virtual void Radar_Untrack(void);
 		virtual void Plot_On_Radar(void) const;
@@ -705,6 +722,7 @@ class TechnoClass :	public RadioClass,
 		void Remove_Damage_Particle(void);
 		bool Enter_Object_Nearby(void);
 		bool Move_To_Object_Nearby(void);
+		virtual bool Has_Ammo_Remaining(void) const;
 
 		/*
 		**	Map entry and exit logic.
@@ -744,6 +762,14 @@ class TechnoClass :	public RadioClass,
 		**	it renders 45 degree angles.
 		*/
 		static int const BodyShape[FACING_COUNT * 4];
+
+		/*
+		 * Event functions triggered by callbacks.
+		 */ 
+		void On_Promoted(bool silent);
+
+	private:
+		void Detach_For_Cloak(void);
 };
 
 inline bool TechnoClass::Is_Allowed_To_Leave_Map(void) const { return(false); }

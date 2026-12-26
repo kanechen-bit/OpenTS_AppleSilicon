@@ -33,28 +33,6 @@
 
 #include "vq.hh"
 
-#include <cstdio>
-#include <cstdarg>
-
-// --- Temporary diagnostic probe: campaign video playback (GDI intro) ---
-static FILE * Movie_Diag_File(void)
-{
-	static FILE * f = NULL;
-	if (f == NULL) f = fopen("/tmp/opents_movie.log", "a");
-	return f;
-}
-void Movie_Diag(char const * fmt, ...)
-{
-	FILE * f = Movie_Diag_File();
-	if (!f) return;
-	va_list va;
-	va_start(va, fmt);
-	vfprintf(f, fmt, va);
-	va_end(va);
-	fflush(f);
-}
-// ---------------------------------------------------------------------
-
 
 /// <summary>
 /// Completes a half filled interpolated palette table.
@@ -99,11 +77,8 @@ unsigned			PaletteCounter;
  *=============================================================================================*/
 void Play_Movie(char const * name, ThemeType theme, bool clrscrn_after, bool stretch, bool clrscrn_before)
 {
-	Movie_Diag("Play_Movie(name=%s): enter\n", name ? name : "(null)");
-
 	// Outside a campaign, movies play only when the launch file asked for them.
-	if (Session.Type != GAME_NORMAL && !Session.PlayMovies) {
-		Movie_Diag("  -> skipped: not GAME_NORMAL and PlayMovies not set\n");
+	if (Session.Type != GAME_NORMAL && !Session.Options.PlayMovies) {
 		return;
 	}
 
@@ -111,10 +86,8 @@ void Play_Movie(char const * name, ThemeType theme, bool clrscrn_after, bool str
 	MovieSkip::Playback playback(name);
 
 	if (!CCFileClass(name).Is_Available()) {
-		Movie_Diag("  -> file NOT available (CCFileClass), skip\n");
 		return;
 	}
-	Movie_Diag("  -> file available\n");
 
 	Keyboard->Clear();
 
@@ -123,14 +96,10 @@ void Play_Movie(char const * name, ThemeType theme, bool clrscrn_after, bool str
 	if (vqa != NULL) {
 
 		if (vqa->VQA->Get_VQA_Width() < 320 && vqa->VQA->Get_VQA_Height() < 200) {
-			Movie_Diag("  -> too small (%dx%d), skip\n",
-				vqa->VQA->Get_VQA_Width(), vqa->VQA->Get_VQA_Height());
 			Movie_Destroy(vqa);
 			delete vqa;
 			return;
 		}
-		Movie_Diag("  -> created ok w=%d h=%d\n",
-			vqa->VQA->Get_VQA_Width(), vqa->VQA->Get_VQA_Height());
 
 		bool dostretch = (stretch == true && Options.StretchMovies == true);
 
@@ -159,12 +128,11 @@ void Play_Movie(char const * name, ThemeType theme, bool clrscrn_after, bool str
 		}
 
 		// The other machines wait for this one, so the movie runs on without the window's focus.
-		if (Session.Type == GAME_IPX || Session.Type == GAME_INTERNET) {
+		if (Session.Is_Network_Game()) {
 			vqa->VQA->Set_Pause_On_Focus_Loss(false);
 		}
 
 		Movie_Play(vqa, true, theme, false);
-		Movie_Diag("  -> Movie_Play returned for %s\n", name);
 		Movie_Destroy(vqa);
 		delete vqa;
 
@@ -217,8 +185,6 @@ void _Play_Movie(char const * name, ThemeType theme)
 void Play_Movie(VQType vq, ThemeType theme, bool clrscrn, bool stretch)
 {
 	static char _buf[20];
-	Movie_Diag("Play_Movie(VQType): vq=%d name=%s\n",
-		(int)vq, (vq != VQ_NONE && (unsigned)vq < (unsigned)Movies.Count()) ? Movies[vq] : "(VQ_NONE/none)");
 	if (vq != VQ_NONE) {
 		strcpy(_buf, Movies[vq]);
 		strcpy(_buf + strlen(Movies[vq]), ".VQA");
@@ -229,7 +195,7 @@ void Play_Movie(VQType vq, ThemeType theme, bool clrscrn, bool stretch)
 
 /// <summary>
 /// Plays a movie on the sidebar.
-/// This routine queues the movie up to play within the sidebar surface while the game
+/// This routine queues the movie up to play in the radar pane while the game
 /// carries on around it. A missing movie is quietly ignored, and so is a game outside a
 /// campaign unless the launch file asked for movies.
 /// </summary>
@@ -237,8 +203,8 @@ void Play_Movie(VQType vq, ThemeType theme, bool clrscrn, bool stretch)
 void Play_Ingame_Movie(const char * name)
 {
 	bool notavailable = CCFileClass(name).Is_Available() == false;
-	if (!notavailable && (Session.Type == GAME_NORMAL || Session.PlayMovies)) {
-		VQHandle * vqa = Movie_Create(name, SidebarSurface, Rect(0,0,0,0), SidebarSurface->Get_Rect(), 255, false);
+	if (!notavailable && (Session.Type == GAME_NORMAL || Session.Options.PlayMovies)) {
+		VQHandle * vqa = Movie_Create_Offscreen(name, SidebarSurface->Bytes_Per_Pixel(), 255);
 		if (vqa != NULL) {
 			Movie_Queue_Ingame(vqa);
 		}

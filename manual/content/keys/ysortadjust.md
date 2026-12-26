@@ -7,14 +7,24 @@ when_omitted:
   value: "0"
 ---
 
-The figure is copied onto each animation of the type as it is created and added to the sorting position that decides the order the ground layer is drawn in, of which a cell is 256 leptons. A negative figure sorts the animation earlier and so puts it behind the objects it shares the layer with; a positive one puts it in front.
+Moves the animation earlier or later in the ground layer's drawing order. Objects in that layer are drawn in order of their Y coordinate in leptons, and this value is added to the animation's coordinate for that sort; a cell is 256 leptons. A negative value draws the animation behind objects it would otherwise cover, and a positive value draws it in front of them.
 
-It moves nothing on screen. The artwork is drawn in the same place either way, and only what covers what changes. [`YDrawOffset`](/keys/ydrawoffset/) is the setting that moves the sprite.
+Each animation takes the value when it is created. The shipped wake animation sets it:
 
-The ground layer is the only layer kept in order, so the figure does nothing on an animation that is neither [`Surface=yes`](/keys/surface/) nor pinned to an object.
+```ini title="art.ini"
+[WAKE2]
+Theater=yes
+Flat=yes
+Surface=yes
+Translucent=yes
+Rate=120
+YSortAdjust=-64
+```
 
-An animation a structure runs in one of its slots is given the slot's own figure instead of this one, including the zero the slot holds when it states nothing. [Placement and draw order](/systems/building-animations/#placement-and-draw-order) covers that override and the byte the slot's figure has to fit in.
+The value moves nothing on screen: the artwork is drawn in the same place, and only what covers what changes. [`YDrawOffset`](/keys/ydrawoffset/) moves the artwork.
 
-:::caution[The move flash animation loses its figure in multiplayer]
-The animation named by [`MoveFlash=`](/keys/moveflash/) has its figure overwritten with -5000 the first time a move order is given in a network game, and keeps that value for the rest of the session. Whatever the type states is discarded there; a campaign and a skirmish leave it alone.
-:::
+Only the ground layer is sorted, so the value affects only an animation that has [`Surface=yes`](/keys/surface/) or is attached to an object. Every other animation is in the air layer, where the value has no effect. A burning structure's fire is attached to the structure, and a weapon's firing animation to the vehicle, infantry or aircraft that fired it. A structure's firing animation is not attached.
+
+An animation that a structure runs in one of its animation slots uses the slot's value instead, which is `0` when the slot sets none. [Placement and draw order](/systems/building-animations/#placement-and-draw-order) covers that value and its range. The type's own value has no such range limit.
+
+The marker of a move order, set by [`MoveFlash=`](/keys/moveflash/), is not sorted with the other objects, so the value does not move it. Other animations of the same type use the value as usual.
