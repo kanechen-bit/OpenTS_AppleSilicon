@@ -38,17 +38,7 @@
 
 #include "iff.h"
 
-/*
- *	The on-disk VQA records must be byte packed. Clang and GCC understand
- *	#pragma pack too, but the guard used to name only Watcom and MSVC, so a
- *	clang build laid these structures out with natural alignment and ended up
- *	with a different sizeof() than the file format expects.
- */
-#include <stdint.h>
-
-#if defined(__WATCOMC__) || defined(_MSC_VER) || defined(__clang__) || defined(__GNUC__)
 #pragma pack(push,1)
-#endif
 
 /*---------------------------------------------------------------------------
  * STRUCTURE DEFINITIONS AND RELATED DEFINES.
@@ -107,7 +97,7 @@ typedef struct _VQAHeader {
 	 * expanded size when it is zero, so an old movie that leaves it blank
 	 * still allocates correctly.
 	 */
-	uint32_t MaxCBSize;
+	unsigned int MaxCBSize;
 
 	/*
 	 * Bytes of audio that must be loaded ahead of a seek target to prime the
@@ -115,15 +105,9 @@ typedef struct _VQAHeader {
 	 * how many frames early to start reading. When the movie carries no
 	 * VQAHDF_SNDJUMP flag and this is zero, half a second is assumed.
 	 */
-	uint32_t AudioPreload;
+	unsigned int AudioPreload;
 } VQAHeader;
-
-/*
- *	VQA_Open() rejects any movie whose VQHD chunk size does not equal
- *	sizeof(VQAHeader), so this structure has to stay byte-for-byte identical to
- *	the record in the file: packed, and built only from fixed-width fields.
- */
-static_assert(sizeof(VQAHeader) == 42, "VQAHeader must remain 42 bytes to match the on-disk VQHD chunk");
+static_assert(sizeof(VQAHeader) == 42, "the VQHD chunk is 42 bytes on disk");
 
 /* Version type. */
 #define VQAHD_VER1 1
@@ -251,9 +235,7 @@ static_assert(sizeof(VQAHeader) == 42, "VQAHeader must remain 42 bytes to match 
 #define ID_VPKZ MAKE_ID('V','P','K','Z')
 #define ID_VPDZ MAKE_ID('V','P','D','Z')
 
-#if defined(__WATCOMC__) || defined(_MSC_VER) || defined(__clang__) || defined(__GNUC__)
 #pragma pack(pop)
-#endif
 
 #endif /* VQAFILE_H */
 

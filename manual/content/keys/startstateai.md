@@ -7,6 +7,17 @@ when_omitted:
   value: "0"
 ---
 
-A particle's state doubles as the frame of its artwork that is drawn, so this is both where the sequence begins and which frame appears the first time the particle is visible. A `Fire` particle offsets that frame by the artwork bank its firing direction picks, and `Spark` and `Railgun` particles draw no artwork at all. The state is held in one signed byte, so a value above 127 wraps negative.
+The starting state also picks the first artwork frame the particle shows. `Gas`, `WeakGas`, `Smoke` and `Web` particles draw the frame their state names. A [`Fire`](/keys/behaveslike/#scope-particletype) particle draws the state offset into the block of frames for its firing direction, and `Spark` and `Railgun` particles draw no artwork.
 
-[`Smoke` and `Fire`](/keys/behaveslike/#scope-particletype) particles only advance while the state is below [`EndStateAI`](/keys/endstateai/), so starting at or above the end freezes the sequence for the particle's whole life — and with it the [`DeleteOnStateLimit`](/keys/deleteonstatelimit/) death and the [`Translucent25State`](/keys/translucent25state/) and [`Translucent50State`](/keys/translucent50state/) fades, none of which are ever reached. `Gas`, `WeakGas` and `Web` particles advance regardless of where they started, and when they wrap they restart at state 0 rather than at this one, so a type that starts partway into its sequence plays the opening frames on every loop after the first.
+```ini title="rules.ini"
+[MYPUFF] ; a ParticleType registered in [Particles]
+StartStateAI=1 ; open on artwork frame 1 instead of 0
+```
+
+The state is held in one signed byte, so a value above 127 wraps to a negative one.
+
+Keep the figure below [`EndStateAI`](/keys/endstateai/). How the sequence plays from here depends on the particle's behavior:
+
+- `Smoke` and `Fire` particles advance only while the state is below `EndStateAI`. Starting at or above it freezes the frame for the particle's whole life, and the [`DeleteOnStateLimit`](/keys/deleteonstatelimit/) ending is never reached.
+- A `Fire` particle changes translucency only when its state steps onto [`Translucent25State`](/keys/translucent25state/) or [`Translucent50State`](/keys/translucent50state/). Starting at or past one of those states skips that fade.
+- `Gas`, `WeakGas` and `Web` particles advance wherever they start. When they reach `EndStateAI` and `DeleteOnStateLimit` does not end them, they restart at state 0, not at this figure, so a type that starts partway into its sequence plays the opening frames on every loop after the first. One that starts above `EndStateAI` counts on past the end of its sequence instead of looping.

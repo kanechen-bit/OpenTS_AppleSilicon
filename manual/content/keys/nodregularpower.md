@@ -7,4 +7,4 @@ when_omitted:
   value: none
 ---
 
-The value becomes the second side's [`RegularPowerPlant`](/keys/regularpowerplant/#scope-side) as each rules file sets it; a `RegularPowerPlant=` in that side's own section of the same file overrides it. Nothing else reads the key.
+Each rules file that sets this key copies its value into the [`RegularPowerPlant`](/keys/regularpowerplant/) of the second side in the rules' [`[Sides]`](/formats/rules-registries/) list. A `RegularPowerPlant=` in that side's own section of the same file then overrides it. [`GDIPowerPlant`](/keys/gdipowerplant/) does the same for the first side. Nothing else reads this key.

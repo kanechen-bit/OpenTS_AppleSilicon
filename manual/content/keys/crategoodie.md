@@ -7,8 +7,12 @@ when_omitted:
   value: "no"
 ---
 
-The draw is reached only when [`UnitCrateType`](/keys/unitcratetype/) names nothing and neither free-vehicle rescue applies. It then picks registered UnitTypes at random and keeps the first that carries this flag, is ownable by the collector's house, and — for the [`BaseUnit`](/keys/baseunit/) type — is being drawn in a match with bases enabled.
+A unit crate gives a random vehicle from this pool unless another rule has already chosen the vehicle. Those rules are the free MCV or harvester given to a house that needs one, and a type named by [`UnitCrateType`](/keys/unitcratetype/). [Money and free units](/systems/crates/#money-and-free-units) gives the full order.
 
-:::danger[The draw has no exit for an empty pool]
-The random pick repeats until it finds an acceptable type and has no attempt limit. A house that owns no `CrateGoodie=yes` vehicle type at all, whether because none carries the flag or because none is ownable by that house, leaves the draw with nothing to find and the game stops responding at that pickup. Naming any type in `UnitCrateType` avoids the draw entirely.
-:::
+A vehicle type enters the pool under **All of:**
+
+- it sets `CrateGoodie=yes`;
+- the country the collector's house acts as may own it;
+- **Any of:** bases are enabled for the match, or it is not in the [`BaseUnit`](/keys/baseunit/) list.
+
+If no vehicle type qualifies for the collecting house, the crate gives nothing: no vehicle and no money.

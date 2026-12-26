@@ -24,6 +24,7 @@
 template<class T> class DynamicVectorClass;
 class CellClass;
 class Cell;
+class HouseClass;
 class ShadowControlClass;
 class Surface;
 
@@ -92,10 +93,8 @@ struct DirtyAreaStruct
 };
 
 
-class Tactical : public AbstractClass
+class Tactical : public IPersistent
 {
-		typedef AbstractClass BASECLASS;
-
 	public:
 		/*
 		 * Constructors, destructors, and persistence.
@@ -103,17 +102,17 @@ class Tactical : public AbstractClass
 		Tactical(void);
 		virtual ~Tactical(void) override;
 
-		virtual HRESULT STDMETHODCALLTYPE GetClassID(CLSID * retval) override;
+		virtual ClassID Class_ID(void) const override;
+		virtual bool Load(SaveStreamClass & stream) override;
+		virtual bool Save(SaveStreamClass & stream, bool cleardirty) override;
 
-		virtual RTTIType Fetch_RTTI(void) const override {return(RTTI_TACTICALMAP);}
-
-		virtual void Serialize(SaveStreamClass & stream) override;
+		void Serialize(SaveStreamClass & stream);
 
 		/*
 		 * Per frame processing and teardown.
 		 */
-		virtual void AI(void) override;
-		virtual void Detach(AbstractClass const * target, bool all = true) override;
+		void AI(void);
+		void Detach(AbstractClass const * target, bool all = true);
 
 		/*
 		 * Coordinate conversion.
@@ -208,7 +207,6 @@ class Tactical : public AbstractClass
 		void Draw_Tiles(Cell const & cell, Rect const & cliprect);
 		void Draw_Tile_Shadows(int, Rect const & area);
 
-		static void Draw_Render_Hooks(ObjectClass * object, Rect const & cliprect);
 		void Draw_Objects(bool forced);
 		void Draw_Terrain(bool forced, Rect const & area, Rect const & cliprect);
 		void Draw_Fogged_Objects(Rect const & area);
@@ -230,7 +228,7 @@ class Tactical : public AbstractClass
 		CellClass *Find_Bridge_Owner_Cell(Cell const & cell);
 		void Add_Shadow_Control(ShadowControlClass control);
 
-		int Cell_Shadow(Cell const & cell, bool fog);
+		int Cell_Shadow(Cell const & cell, bool fog, HouseClass const * house);
 		bool Is_Cell_Visible (Cell const & cell);
 		void Update_Visible_Cells(void);
 
@@ -274,10 +272,6 @@ class Tactical : public AbstractClass
 		 * the waypoint animation only advance once per frame however often it is called.
 		 */
 		int LastAIFrame;
-
-		/// Unused
-		bool field_58;
-		bool field_59;
 
 		/*
 		**	This is the pixel offset for the upper left corner of the tactical map.
@@ -364,9 +358,6 @@ class Tactical : public AbstractClass
 		**	If something in the tactical map is to be redrawn, this flag is set to true.
 		*/
 		bool IsToRedraw;
-
-		/// Unused
-		bool UnusedBool;
 
 		/*
 		 * This is the range of cells the tactical view covers, expressed in cell coordinates

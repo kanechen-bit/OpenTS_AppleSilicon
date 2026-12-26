@@ -68,7 +68,7 @@ class TeamTypeClass : public AbstractTypeClass
 		TeamTypeClass(char const * name = NULL);
 		virtual ~TeamTypeClass(void) override;
 
-		virtual HRESULT STDMETHODCALLTYPE GetClassID(CLSID * retval) override;
+		virtual ClassID Class_ID(void) const override;
 
 		static TeamTypeClass * Find_Or_Make(char const * ininame = NULL);
 
@@ -90,7 +90,7 @@ class TeamTypeClass : public AbstractTypeClass
 		*/
 		TeamClass * Create_One_Of(HouseClass *house=NULL) const;
 		void Destroy_All_Of(void) const;
-		void Detach(AbstractClass const * target, bool all=true);
+		void Detach(AbstractClass const * target, bool all=true) override;
 
 		/*
 		**	Utility routines
@@ -162,10 +162,8 @@ class TeamTypeClass : public AbstractTypeClass
 		 */
 		bool IsRecruiter;
 
-		/*
-		**	Is this team type allowed to be created automatically by the computer
-		**	when the appropriate trigger indicates?
-		*/
+		// Teams check IsAutocreateRecruitable when true, or IsTeamRecruitable when false;
+		// AI-trigger selection sets this shared flag to true before creating teams.
 		bool IsAutocreate;
 
 		/*
@@ -298,10 +296,7 @@ class TeamTypeClass : public AbstractTypeClass
 		 */
 		bool TransportsReturnOnUnload;
 
-		/*
-		 * If the members of this team may be poached by autocreate teams forming later, then
-		 * this flag will be true. It is stamped onto each object as it joins the team.
-		 */
+		// Joining objects copy this value into IsAutocreateRecruitable; leaving does not reset it.
 		bool AreTeamMembersRecruitable;
 
 		/*

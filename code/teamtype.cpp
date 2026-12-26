@@ -54,11 +54,11 @@
  *   TeamTypeClass::~TeamTypeClass -- class destructor                                         *
  * - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
 
-#define INCLUDE_COM
 #include "always.h"
 
 #include "teamtype.h"
 
+#include "aircraft.h"
 #include "_rules.h"
 #include "aitrig.h"
 #include "ccini.h"
@@ -890,18 +890,9 @@ void TeamTypeClass::Serialize(SaveStreamClass & stream)
 }
 
 
-/// <summary>
-/// Fetches the class identifier of this object.
-/// This is part of the persistence contract that the save and load code leans on to
-/// recognize what it is reading back.
-/// </summary>
-/// <returns>Returns with S_OK and the class identifier filled in, or E_POINTER if no
-/// destination was supplied.</returns>
-HRESULT STDMETHODCALLTYPE TeamTypeClass::GetClassID(CLSID * retval)
+ClassID TeamTypeClass::Class_ID(void) const
 {
-	if (retval == NULL) return(E_POINTER);
-	*retval = CLSID_TeamTypeClass;
-	return(S_OK);
+	return(ClassID_TeamTypeClass);
 }
 
 
@@ -915,6 +906,10 @@ void TeamTypeClass::Compute_CRC(CRCEngine & crc) const
 {
 	BASECLASS::Compute_CRC(crc);
 	crc(Group);
+	crc(VeteranLevel);
+	crc(IsFull);
+	crc(IsAnnoyance);
+	crc(IsGuardSlower);
 	crc(IsRecruiter);
 	crc(IsAutocreate);
 	crc(IsPrebuilt);
@@ -924,33 +919,34 @@ void TeamTypeClass::Compute_CRC(CRCEngine & crc) const
 	crc(IsLooseRecruit);
 	crc(IsSuicide);
 	crc(IsDroppod);
+	crc(OnTransOnly);
 	crc(RecruitPriority);
 	crc(MaxAllowed);
 	crc(Fear);
-
 	if (House != NULL) {
 		crc((RTTIType)House->RTTI);
 	}
 	if (House != NULL) {
 		crc(House->Fetch_ID());
 	}
-
 	crc(TechLevel);
-
 	if (Tag != NULL) {
-		crc(Tag->Fetch_ID());
+		crc(Tag->HeapID);
 	}
-
 	crc(Origin);
 	crc(Number);
-
 	if (Script != NULL) {
-		crc(Script->Fetch_ID());
+		crc(Script->HeapID);
 	}
-
 	if (TaskForce != NULL) {
-		crc(TaskForce->Fetch_ID());
+		crc(TaskForces.ID(TaskForce));
 	}
+	crc(AvoidThreats);
+	crc(IsIonImmune);
+	crc(TransportsReturnOnUnload);
+	crc(AreTeamMembersRecruitable);
+	crc(IsBaseDefense);
+	crc(OnlyTargetHouseEnemy);
 }
 
 
@@ -992,7 +988,7 @@ bool TeamTypeClass::Can_Recruit(FootClass * foot, HouseClass * house) const
 		return(false);
 	}
 
-	if (foot->RTTI == RTTI_AIRCRAFT && foot->PrimaryWeapon != NULL && foot->Ammo == NULL) {
+	if (foot->RTTI == RTTI_AIRCRAFT && foot->PrimaryWeapon != NULL && !foot->Has_Ammo_Remaining()) {
 		return(false);
 	}
 

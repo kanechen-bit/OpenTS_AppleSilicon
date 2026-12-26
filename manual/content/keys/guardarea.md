@@ -7,6 +7,11 @@ when_omitted:
   value: "4"
 ---
 
-A house whose [`IQ`](/keys/iq/) is below this level puts idle objects into plain Guard, which scans only out to the object's guard radius and holds position. At or above it an armed object takes Area Guard instead, which scans out to twice the guard range — falling back to twice the longer weapon range when that is unset — from the spot it was left at and pursues what it finds; an unarmed engineer and an unarmed vehicle thief take Area Guard as well. A member of a team always takes plain Guard.
+A computer house whose [`IQ`](/keys/iq/) is at least this level sends its idle infantry and vehicles to Area Guard instead of Guard. Area Guard scans out to the area radius from the spot where the object was left and pursues what it finds. Guard scans only out to the guard radius. [Scan radius](/systems/target-selection/#scan-radius) gives both distances.
 
-A vehicle carrying the `GUARD_AREA` ability takes Area Guard whatever the level says. For infantry the test is computer-only, but the vehicle path carries no such gate: a human house whose map-given `IQ` reaches this level sends its idle armed vehicles into Area Guard too.
+A member of a team always takes Guard. Outside a team, the level applies differently to infantry and vehicles:
+
+- **Infantry.** Only a computer house's infantry is tested. At or above the level, an armed soldier, an engineer or a vehicle thief takes Area Guard, and any other unarmed soldier takes Guard. A human house's infantry takes Area Guard only through the `GUARD_AREA` [veterancy ability](/systems/veterancy/#abilities), whatever the house's `IQ`.
+- **Vehicles.** An armed vehicle takes Area Guard when its house reaches the level or when it holds the `GUARD_AREA` ability. An unarmed vehicle is never sent to Area Guard.
+
+The vehicle test does not check who owns the vehicle. A human house whose map sets its `IQ` to this level or higher sends its idle armed vehicles to Area Guard as well.

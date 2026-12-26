@@ -7,20 +7,20 @@
  * See LICENSE.md for applicable additional terms and warranty disclaimers.
  ******************************************************************************/
 
-#define INCLUDE_COM
 #include "always.h"
 
 #include "side.h"
 
 #include "builtype.h"
 #include "ccini.h"
-#include "unittype.h"
 #include "crc.h"
 #include "findmake.h"
 #include "globals.h"
+#include "infatype.h"
 #include "savestream.h"
 #include "sun.h"
 #include "tracker.h"
+#include "unittype.h"
 
 
 /// <summary>
@@ -41,7 +41,13 @@ SideClass::SideClass(char const * ininame) :
 	AIWallDefenseCoefficient(0.0),
 	IsAIBuildsWalls(true),
 	AIBaseDefensePlaceholders(2),
-	IsAIBaseDefensesWithWalls(false)
+	IsAIBaseDefensesWithWalls(false),
+	ScreenTextColor(SCREEN_TEXT_DEFAULT_COLOR),
+	Crew(NULL),
+	Engineer(NULL),
+	Technician(NULL),
+	Disguise(NULL),
+	SurvivorDivisor(-1)
 {
 	Create_ID();
 	Sides.Add(this);
@@ -97,13 +103,28 @@ void SideClass::Compute_CRC(CRCEngine & crc) const
 {
 	BASECLASS::Compute_CRC(crc);
 	crc(Houses.Count());
+	for (int i = 0; i < Houses.Count(); i++) {
+		crc(Houses[i]);
+	}
+	if (RegularPowerPlant != NULL) crc(RegularPowerPlant->Fetch_ID());
+	if (AdvancedPowerPlant != NULL) crc(AdvancedPowerPlant->Fetch_ID());
+	if (PowerTurbine != NULL) crc(PowerTurbine->Fetch_ID());
+	if (HunterSeeker != NULL) crc(HunterSeeker->Fetch_ID());
 	crc(AIWallTowers.Count());
+	for (int i = 0; i < AIWallTowers.Count(); i++) {
+		if (AIWallTowers[i] != NULL) crc(AIWallTowers[i]->Fetch_ID());
+	}
 	crc(AIBaseDefenseCoefficient);
 	crc(AIWallDefense);
 	crc(AIWallDefenseCoefficient);
 	crc(IsAIBuildsWalls);
 	crc(AIBaseDefensePlaceholders);
 	crc(IsAIBaseDefensesWithWalls);
+	if (Crew != NULL) crc(Crew->Fetch_ID());
+	if (Engineer != NULL) crc(Engineer->Fetch_ID());
+	if (Technician != NULL) crc(Technician->Fetch_ID());
+	if (Disguise != NULL) crc(Disguise->Fetch_ID());
+	crc(SurvivorDivisor);
 }
 
 
@@ -128,22 +149,20 @@ bool SideClass::Read_INI(CCINIClass const & ini)
 	IsAIBuildsWalls = ini.Get_Bool(Name(), "AIBuildsWalls", IsAIBuildsWalls);
 	AIBaseDefensePlaceholders = ini.Get_Int(Name(), "AIBaseDefensePlaceholders", AIBaseDefensePlaceholders);
 	IsAIBaseDefensesWithWalls = ini.Get_Bool(Name(), "AIBaseDefensesWithWalls", IsAIBaseDefensesWithWalls);
+	ScreenTextColor = ini.Get_RGBClass(Name(), "ScreenTextColor", ScreenTextColor);
+	Crew = TGet_Class(ini, Name(), "Crew", Crew);
+	Engineer = TGet_Class(ini, Name(), "Engineer", Engineer);
+	Technician = TGet_Class(ini, Name(), "Technician", Technician);
+	Disguise = TGet_Class(ini, Name(), "Disguise", Disguise);
+	SurvivorDivisor = ini.Get_Int(Name(), "SurvivorDivisor", SurvivorDivisor);
+
 	return(true);
 }
 
 
-/// <summary>
-/// Fetches the class identifier of this object.
-/// This routine is part of the IPersist interface. It is used by the save and load
-/// system to recognize what kind of object it is about to create.
-/// </summary>
-/// <param name="retval">Pointer to the identifier to fill in.</param>
-/// <returns>Returns with S_OK, or E_POINTER if no destination was supplied.</returns>
-HRESULT STDMETHODCALLTYPE SideClass::GetClassID(CLSID * retval)
+ClassID SideClass::Class_ID(void) const
 {
-	if (retval == NULL) return(E_POINTER);
-	*retval = CLSID_SideClass;
-	return(S_OK);
+	return(ClassID_SideClass);
 }
 
 
@@ -167,4 +186,10 @@ void SideClass::Serialize(SaveStreamClass & stream)
 	stream.Serialize(IsAIBuildsWalls);
 	stream.Serialize(AIBaseDefensePlaceholders);
 	stream.Serialize(IsAIBaseDefensesWithWalls);
+	stream.Serialize(ScreenTextColor);
+	stream.Serialize(Crew);
+	stream.Serialize(Engineer);
+	stream.Serialize(Technician);
+	stream.Serialize(Disguise);
+	stream.Serialize(SurvivorDivisor);
 }

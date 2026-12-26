@@ -15,11 +15,6 @@
 
 #include "isotype.hh"
 
-#if defined(OPENTS_EXPERIMENTAL_NONWIN32)
-#include "port/com_stub.h"
-#else
-#include <comdef.h>
-#endif
 
 class IsometricTileTypeClass;
 
@@ -30,7 +25,7 @@ class IsometricTileClass : public ObjectClass
 		IsometricTileClass(IsometricTileType type, Cell const &cell);
 		virtual ~IsometricTileClass() override;
 
-		virtual HRESULT STDMETHODCALLTYPE GetClassID(CLSID * retval) override;
+		virtual ClassID Class_ID(void) const override;
 
 		virtual void Serialize(SaveStreamClass & stream) override;
 

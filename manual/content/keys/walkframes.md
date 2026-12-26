@@ -7,16 +7,18 @@ when_omitted:
   value: "12"
 ---
 
-The count is per facing, and the facings' walk blocks sit end to end, so the figure doubles as the distance from one block to the next. A moving vehicle is drawn at [`StartWalkFrame`](/keys/startwalkframe/), plus its facing block times this count, plus its step count taken as a remainder against this count; [`WalkRate`](/keys/walkrate/) covers what paces that step count. A vehicle standing still in a cell it occupies, with no [`StandingFrames`](/keys/standingframes/) of its own, is drawn from the same block on its first frame.
+A moving vehicle loops through the walk run for its facing, one frame per step. [`WalkRate`](/keys/walkrate/) sets how often it steps. The runs for all its [`Facings`](/keys/facings/) sit end to end from [`StartWalkFrame`](/keys/startwalkframe/), so this value is also the distance from one facing's run to the next and must match the artwork.
+
+A vehicle with no standing frames also rests on these runs ([`StandingFrames`](/keys/standingframes/) explains).
 
 ```ini title="art.ini"
 [MMCH] ; the Image ID of the stock Titan
 Voxel=no
-WalkFrames=15 ; eight blocks of 15, frames 0-119
+WalkFrames=15 ; eight runs of 15, frames 0-119
 ```
 
-A [`Turret=yes`](/keys/turret/) vehicle drawn from shape artwork takes its [`TurretFacings`](/keys/turretfacings/) turret frames from `8 × WalkFrames` onward — frame 120 in the fragment above. That eight is fixed, so a turreted vehicle whose [`Facings`](/keys/facings/) is not `8` still has to leave room for eight walk blocks before its turret frames, or name [`StartTurretFrame`](/keys/startturretframe/) to put them elsewhere.
+This value also sets where the turret frames of a shape-drawn [`Turret=yes`](/keys/turret/) vehicle start by default: at `8 × WalkFrames`, frame 120 in the fragment above. [`StartTurretFrame`](/keys/startturretframe/) explains when to move them.
 
-:::danger[A count of zero divides by zero]
-The walk frame is worked out with a remainder against this count, without a guard, every time a moving shape-drawn vehicle is drawn. `WalkFrames=0` therefore brings the game down as soon as such a vehicle moves within view. The count is kept in a single signed byte, so `WalkFrames=256` stores that same zero, and any figure above 127 stores as a negative number that puts the whole walk block outside the file.
+:::danger[Keep WalkFrames between 1 and 127]
+`WalkFrames=0` crashes the game with a division by zero as soon as a moving shape-drawn vehicle of this type is drawn on screen. The value is stored in a single signed byte, so larger values wrap around: `256` stores as `0`, and `128` to `255` store as negative numbers that lay the facing runs out backward from `StartWalkFrame`.
 :::

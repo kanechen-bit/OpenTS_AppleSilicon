@@ -39,6 +39,10 @@
 #include "banim.hh"
 #include "bstate.hh"
 #include "check.hh"
+#include "exitresult.hh"
+
+#include <cstdint>
+#include <vector>
 
 #define	MAX_DOOR_STAGE			18	// # of frames of door opening on weapons factory
 #define	DOOR_OPEN_STAGE			9	// frame on which the door is entirely open
@@ -68,12 +72,6 @@ class BuildingClass : public TechnoClass
 		**	This points to the control data that gives this building its characteristics.
 		*/
 		BuildingTypeClass * Class;
-
-		/*
-		**	If this building is in the process of producing something, then this
-		**	will point to the factory manager.
-		*/
-		FactoryClass * Factory;
 
 		/*
 		**	Special countdown to destruction value. If the building is destroyed,
@@ -114,12 +112,6 @@ class BuildingClass : public TechnoClass
 		**	when the sputdoor animation has reached a certain stage.
 		*/
 		AbstractClass * AnimToTrack;
-
-		/*
-		**	This is the countdown timer that regulates placement retry logic
-		**	for factory type buildings.
-		*/
-		CDTimerClass<FrameTimerClass> PlacementDelay;
 
 		/*
 		 * These are the animations this building currently has running, one slot per BAnimType.
@@ -268,9 +260,6 @@ class BuildingClass : public TechnoClass
 		*/
 		bool HasOpened;
 
-		/// Unused
-		bool UnusedBuildingBool1;
-
 		/*
 		 * If the animations this building is running are the damaged versions, then this flag
 		 * will be true. Taking damage then restarts them only if the form must actually change.
@@ -307,15 +296,25 @@ class BuildingClass : public TechnoClass
 		bool IsPoweredOn;
 
 		/*
-		 * This is which way a cloak generator's field is moving -- 1 while it grows outward, -1
-		 * while it collapses back, and 0 once it has settled. It moves one ring of cells a frame.
+		 * This is which way a cloak generator's field is moving. It moves one ring of cells a
+		 * frame.
 		 */
-		char CloakGeneratorState;
+		enum {
+			CLOAK_COLLAPSING = -1,
+			CLOAK_SETTLED = 0,
+			CLOAK_GROWING = 1,
+		} CloakGeneratorState;
 
 		/*
 		 * This is how far a cloak generator's field currently reaches, expressed in cells.
 		 */
 		char CurrentCloakRadius;
+
+		/*
+		 * These mark the cells of the cloaking grid around a cloak generator that its own field
+		 * covers, so its cover is counted on and off without disturbing another generator's.
+		 */
+		std::vector<std::uint8_t> CloakFieldCells;
 
 		/*
 		 * This is how far this building has faded from sight, from 0 (solid) to 15 (invisible).
@@ -349,14 +348,20 @@ class BuildingClass : public TechnoClass
 		int ProduceCashRemaining;			// Budget left to move; zero is spent and negative is unlimited.
 		bool IsProduceCashStartupPaid;
 
+		// The production categories this factory is primary for, as a mask of 1 << ProdCategoryType.
+		// IsLeader is set exactly while this is not zero.
+		std::uint16_t PrimaryCategories;
+
+		bool IsUndeploying; // Sales and undeployment share MISSION_DECONSTRUCTION.
+
 		/*---------------------------------------------------------------------
 		**	Constructors, Destructors, and overloaded operators.
 		*/
 		BuildingClass(BuildingTypeClass const * type = NULL, HouseClass * house = NULL);
 		virtual ~BuildingClass(void) override;
 
-		virtual HRESULT STDMETHODCALLTYPE GetClassID(CLSID * retval) override;
-		virtual HRESULT STDMETHODCALLTYPE Load(IStream * stream) override;
+		virtual ClassID Class_ID(void) const override;
+		virtual bool Load(SaveStreamClass & stream) override;
 		virtual void Serialize(SaveStreamClass & stream) override;
 		virtual void Post_Load(void) override;
 
@@ -391,6 +396,8 @@ class BuildingClass : public TechnoClass
 		virtual bool Can_Repair(void) const override;
 		virtual bool Can_Demolish(void) const override;
 		bool Can_Upgrade(BuildingTypeClass const * upgrade, HouseClass const * upgrader) const;
+		bool Can_Redeploy(void) const;
+		bool Can_Toggle_Power(void) const;
 		bool Add_Upgrade(void);
 		bool Remove_Upgrade(void);
 		void Sell_All_Upgrades(void);
@@ -408,6 +415,7 @@ class BuildingClass : public TechnoClass
 		bool Is_Powered_On(void) const;
 		SuperWeaponType Fetch_Super_Weapon(void) const;
 		SuperWeaponType Fetch_Super_Weapon2(void) const;
+		bool Grants_Super_Weapon(SuperWeaponType super) const;
 		bool Should_Fog(void) const;
 		Matrix3D Get_Barrel_Matrix(void) const;
 
@@ -448,6 +456,7 @@ class BuildingClass : public TechnoClass
 		virtual void Set_Occupy_Bit(Coord const & coord) override;
 		virtual void Clear_Occupy_Bit(Coord const & coord) override;
 		virtual int Exit_Object(TechnoClass * base) override;
+		ExitResultType Exit_Through_Other_Factory(TechnoClass * base);
 		virtual bool Render(Rect &, bool forced, bool extras_only) const override;
 		virtual void Draw_It(Point2D const & point, Rect const & cliprect) const override;
 		virtual void Editor_Draw_It(Point2D const & point, Rect const & cliprect) const override;
@@ -500,13 +509,14 @@ class BuildingClass : public TechnoClass
 		void Animation_AI(void);
 		virtual bool Revealed(HouseClass * house) override;
 		virtual void Repair(int control) override;
-		virtual void Sell_Back(int control) override;
+		virtual void Sell_Back() override;
 		virtual RadioMessageType Receive_Message(RadioClass * from, RadioMessageType message, intptr_t & param) override;
 		virtual void AI(void) override;
 		virtual void Cloaking_AI(bool fast) override;
 		virtual void Assign_Target(AbstractClass * target) override;
 		virtual void Do_Destruction(TechnoClass * last_contact, TechnoClass * source, bool forced, Cell const * offset);
 		virtual bool Toggle_Primary(void);
+		bool Is_Primary_For(ProdCategoryType category) const;
 		virtual unsigned entry_380(void); /// Returns 0. A reserved vtable slot that nothing implements.
 		void Turn_On(void);
 		void Turn_Off(void);
@@ -518,8 +528,10 @@ class BuildingClass : public TechnoClass
 		int Flush_For_Placement(TechnoClass * techno, Cell const & cell);
 		void Enable_Cloak_Generator(void);
 		void Disable_Cloak_Generator(void);
-		void Disable_Sensor_Array(void);
-		void Enable_Sensor_Array(void);
+		bool Cover_Cloak_Cell(int index, CellClass * cellptr, bool cover);
+		void Update_Sensor_Array(void);
+		virtual int Sensor_Radius(void) const override;
+		virtual void Set_Owner(HouseClass * newowner) override;
 
 		virtual bool Ready_To_Commence(void) override;
 		virtual int Do_MISSION_UNLOAD(void) override;
@@ -536,6 +548,8 @@ class BuildingClass : public TechnoClass
 		virtual int Apparent_Brightness(int brightness = 1000) const override;
 		virtual void Assign_Destination(AbstractClass * target, bool = true) override;
 		void Assign_Rally_Point(Cell const & cell);
+		AbstractClass * Rally_Point_For(TechnoClass const * techno) const;
+		AbstractClass * Rally_Destination_For(TechnoClass const * techno, Cell const & from) const;
 		virtual bool Enter_Idle_Mode(bool initial=false,  bool = true) override;
 		virtual void Radar_Track(void) override;
 		virtual void Radar_Untrack(void) override;
@@ -565,6 +579,10 @@ class BuildingClass : public TechnoClass
 		void Update_Anim_Appearance(void);
 		void Set_Anim_Translucency(int translucency);
 		bool Anim_Active(BAnimType anim) { return(Anims[anim] != NULL); }
+		void Exit_Object_After_Repairs_Done();
+		void Undeploy();
+		bool Should_Enable_AI_Repair(void) const;
+		virtual bool Can_Deploy_Now(void) const override;
 
 		/*
 		**	Scenario and debug support.
@@ -582,7 +600,21 @@ class BuildingClass : public TechnoClass
 
 	private:
 		void Drop_Debris(AbstractClass * source = NULL);
+		AircraftClass * Place_Free_Aircraft(AircraftTypeClass const * type);
+		void Place_Free_Unit(void);
 		void Produce_Cash_Startup(void);
+
+		Cell Find_Vehicle_Exit_Cell(TechnoClass const * techno) const;
+		void Assign_Default_Naval_Rally_Point(void);
+
+		ExitResultType Exit_Aircraft_At_Building(TechnoClass * base);
+		ExitResultType Exit_Aircraft_From_Map_Edge(TechnoClass * base);
+		ExitResultType Exit_From_Weapons_Factory(TechnoClass * base);
+		ExitResultType Exit_Vehicle_Beside(TechnoClass * base);
+		ExitResultType Exit_From_Unit_Factory(TechnoClass * base);
+		ExitResultType Exit_From_Barracks(TechnoClass * base);
+		ExitResultType Exit_From_Refinery(TechnoClass * base);
+		ExitResultType Place_Computer_Building(TechnoClass * base);
 
 		/*
 		 * This is the scenario INI section that lists the buildings to place upon the map.

@@ -14,8 +14,11 @@
 #pragma once
 
 #include "_weapon.h"
+#include "classids.h"
 #include "objtype.h"
 #include "typelist.h"
+
+#include <optional>
 
 #include "category.hh"
 #include "mission.hh"
@@ -23,6 +26,7 @@
 #include "mzone.hh"
 #include "pip.hh"
 #include "speed.hh"
+#include "tzonescan.hh"
 
 class VoxelAnimTypeClass;
 class UnitTypeClass;
@@ -42,7 +46,10 @@ class TechnoTypeClass : public ObjectTypeClass
 	public:
 
 		enum {
-			WEAPON_SLOT_COUNT = 3
+			WEAPON_SLOT_COUNT = 3,
+
+			// Slot 2 is the elite form of slot 0, so an object fires from slots 0 and 1 only.
+			FIRING_SLOT_COUNT = 2
 		};
 
 		/*
@@ -50,9 +57,6 @@ class TechnoTypeClass : public ObjectTypeClass
 		 * to its surroundings when destroyed, so a heavier object makes a bigger mess.
 		 */
 		float CollateralDamageCoefficient;
-
-		/// Unused
-		float Unused1;
 
 		/*
 		 * This is the number of game frames that each step of this object's walk cycle holds
@@ -122,7 +126,7 @@ class TechnoTypeClass : public ObjectTypeClass
 		 * about. It is what decides whether the object drives, walks, hovers, flies or
 		 * tunnels, and an instance of it is created for every object as it is unlimboed.
 		 */
-		CLSID Locomotor;
+		ClassID Locomotor;
 
 		/*
 		 * These are the half extents of this object's voxel model, measured off the artwork
@@ -170,9 +174,6 @@ class TechnoTypeClass : public ObjectTypeClass
 		 */
 		CategoryType Category;
 
-		/// Unused
-		int Unused2;
-
 		/*
 		 * This is how long this object's door takes to swing fully open or shut, expressed in
 		 * game minutes. It paces a factory door as a newly built unit files out, a gate as it
@@ -192,6 +193,11 @@ class TechnoTypeClass : public ObjectTypeClass
 		 * tiberium load, passengers, or charge. If PIPSCALE_NONE, then no pips are drawn.
 		 */
 		PipScaleType PipScale;
+
+		/*
+		 * The number of pips in this type's row, if set. Unset, each pip scale has its own length.
+		 */
+		std::optional<int> MaxPips;
 
 		/*
 		 * These are the building types this object docks with for service, listed in order of
@@ -246,6 +252,9 @@ class TechnoTypeClass : public ObjectTypeClass
 		*/
 		LEPTON ThreatRange;
 
+		// The team member with the highest rating leads its team.
+		int LeadershipRating;
+
 		/*
 		 * This is the greatest number of pieces of debris this object may throw off as it is
 		 * destroyed. If zero, then it leaves no debris behind at all.
@@ -275,6 +284,10 @@ class TechnoTypeClass : public ObjectTypeClass
 		 */
 		bool IsVehicleTransport;
 
+		// Sounds this transport plays when a passenger boards it or unloads from it.
+		VocType EnterTransportSound;
+		VocType LeaveTransportSound;
+
 		/*
 		**	Most objects have the ability to reveal the terrain around themselves.
 		**	This sight range (expressed in cell distance) is specified here. If
@@ -288,6 +301,9 @@ class TechnoTypeClass : public ObjectTypeClass
 		**	allowed).
 		*/
 		int Cost;
+
+		// Credits a sale refunds in place of the usual share of the price; a negative value keeps the usual refund.
+		int Soylent;
 
 		/*
 		 * This is the height above ground that an object of this type cruises at, expressed
@@ -492,6 +508,18 @@ class TechnoTypeClass : public ObjectTypeClass
 		bool IsImmuneToVeins;
 
 		/*
+		 * Whether an EM pulse leaves this type alone, if set. Unset, a structure or vehicle
+		 * follows IsCoreDefender and anything else is not immune.
+		 */
+		std::optional<bool> IsImmuneToEMP;
+
+		// The production category ProductionCategory= names, if set.
+		std::optional<ProdCategoryType> ProductionCategory;
+
+		// TargetZoneScan=: which targets outside its movement zone the object considers when it searches without a range limit.
+		TargetZoneScanType TargetZoneScan;
+
+		/*
 		 * If this object mends itself while it stands on tiberium, then this flag will be
 		 * true. It recovers a repair step at the interval given by the TiberiumHeal rule, and
 		 * when it is destroyed it spills tiberium back into the cells around it.
@@ -568,6 +596,7 @@ class TechnoTypeClass : public ObjectTypeClass
 		**	cloaked object?
 		*/
 		bool IsScanner;
+		int SensorsSight;
 
 		/*
 		**	If this object is always given its proper name rather than a generic
@@ -608,6 +637,9 @@ class TechnoTypeClass : public ObjectTypeClass
 		**	Is the unit capable of cloaking?  Only Stealth Tank can do so now.
 		*/
 		bool IsCloakable;
+
+		// Underwater=: an object of this type that is not in the air and not fully uncloaked is submerged.
+		bool IsUnderwater;
 
 		/*
 		**	Can this object self heal? Mammoth tanks from C&C had this feature.
@@ -728,6 +760,33 @@ class TechnoTypeClass : public ObjectTypeClass
 		int ZFudgeTunnel;
 		int ZFudgeBridge;
 
+		/*
+		 * Optional description for the sidebar tooltip.
+		 */
+		std::string Description;
+
+		/*
+		 * These are the sounds this type plays as it starts to cloak and to uncloak.
+		 * VOC_NONE plays the rules-wide CloakSound in either case.
+		 */
+		VocType CloakSound;
+		VocType UncloakSound;
+
+		/*
+		 * This is the sight range, in cells, of this type's veterans. A value of zero or less
+		 * leaves them on SightRange.
+		 */
+		int VeteranSightRange;
+
+		/*
+		 * This is the sight range, in cells, of this type's elites. A value of zero or less
+		 * leaves them on a positive VeteranSightRange, and otherwise on SightRange.
+		 */
+		int EliteSightRange;
+
+		// A positive value overrides the global reload interval in minutes.
+		double ReloadRate;
+
 		//--------------------------------------------------------------------
 		TechnoTypeClass(char const * ininame, SpeedType speed);
 		virtual ~TechnoTypeClass() override;
@@ -737,6 +796,8 @@ class TechnoTypeClass : public ObjectTypeClass
 
 		virtual void Compute_CRC(CRCEngine & crc) const override;
 		bool Is_Two_Shooter(void) const;
+		virtual bool Is_Immune_To_EMP(void) const;
+		virtual ProductionQueueType Production_Queue(void) const override;
 		virtual bool Legal_Placement(Cell const & pos, HouseClass * house) const;
 		virtual int Raw_Cost(void) const;
 		int Max_Passengers(void) const {return(MaxPassengers);}
@@ -754,6 +815,7 @@ class TechnoTypeClass : public ObjectTypeClass
 		virtual int Max_Pips(void) const override;
 		bool In_Range(Coord const & coord, AbstractClass * target, WeaponTypeClass * weapon) const;
 		virtual bool Read_INI(CCINIClass const & ini) override;
+		double Get_Reload_Rate() const;
 
 		WeaponDataStruct const * Get_Weapon(int which) const;
 		void Set_Weapon(WeaponDataStruct const & weapon, int which);

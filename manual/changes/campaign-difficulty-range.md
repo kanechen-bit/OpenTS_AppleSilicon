@@ -2,12 +2,11 @@
 title: Hold the campaign difficulty setting to the settings it names
 category: fix
 release: 0.2.0
-targets: []
+targets:
+- type: key
+  id: Difficulty
+  effect: changed
 credit: [ZivDero]
 ---
 
-The campaign difficulty read from the settings file is now held to the three
-difficulties the game has, rather than to five. A file edited by hand to name a
-fourth or fifth could start a mission whose computer difficulty fell below the
-easiest one and read the difficulty table from outside itself. A difficulty
-chosen in the game is unaffected.
+`Difficulty=` under `[Options]` in `sun.ini` sets the campaign difficulty. A hand-edited `3` or `4` used to be accepted, which put both the player and the computer outside the three difficulties the game defines, so the mission ran on undefined difficulty settings. A value above `2` now reads as Hard. A difficulty chosen in the game is unaffected.

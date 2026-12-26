@@ -23,20 +23,17 @@
 #include "lzopipe.h"
 #include "lzostraw.h"
 #include "overtype.h"
-#include "ownrdraw.h"
 #include "pcx.h"
 #include "scenario.h"
 #include "surface.h"
 #include "tactical.h"
 #include "terrain.h"
-#include "windlg.h"
 #include "xpipe.h"
 #include "xstraw.h"
 
 #include "color.hh"
 
 #include <algorithm>
-#include <cstdio>
 
 
 /// <summary>
@@ -63,57 +60,6 @@ MapPreviewClass::~MapPreviewClass(void)
 
 
 /// <summary>
-/// Draws the preview image into a dialog.
-/// This routine is used by the scenario selection dialogs. The picture is scaled to fit
-/// the preview frame of the window while keeping its proportions.
-/// </summary>
-/// <param name="window">The dialog window that owns the preview frame.</param>
-void MapPreviewClass::Blit_Preview(HWND window)
-{
-	ValidateRect(window, NULL);
-
-	{
-		static FILE * s_pd = NULL;
-		if (s_pd == NULL) {
-			s_pd = fopen("/tmp/preview_diag.txt", "w");
-		}
-		if (s_pd != NULL) {
-			static int s_frame = 0;
-			++s_frame;
-			if (SurfacePtr == NULL) {
-				fprintf(s_pd, "[BLIT_PREVIEW %d] no surface\n", s_frame);
-			} else {
-				RECT winrect;
-				Get_Display_Rect(GetDlgItem(window, IDC_PREVIEW_FRAME), &winrect);
-				Rect srcrect = SurfacePtr->Get_Rect();
-				int fw = (int)(winrect.right - winrect.left);
-				int fh = (int)(winrect.bottom - winrect.top);
-				fprintf(s_pd, "[BLIT_PREVIEW %d] frame=(%d,%d,%dx%d) src=(%dx%d)\n",
-					s_frame, (int)winrect.left, (int)winrect.top, fw, fh,
-					(int)srcrect.Width, (int)srcrect.Height);
-			}
-			fflush(s_pd);
-		}
-	}
-
-	if (SurfacePtr != NULL) {
-		RECT winrect;
-		Get_Display_Rect(GetDlgItem(window, IDC_PREVIEW_FRAME), &winrect);
-		Rect framerect(winrect.left, winrect.top, winrect.right - winrect.left, winrect.bottom - winrect.top);
-		Rect destrect;
-		Rect srcrect = SurfacePtr->Get_Rect();
-		int scale = std::min(1000 * framerect.Width / srcrect.Width, 1000 * framerect.Height / srcrect.Height);
-
-		destrect.X = framerect.X + framerect.Width / 2 - (scale * srcrect.Width) / 2000;
-		destrect.Y = framerect.Y + framerect.Height / 2 - (scale * srcrect.Height) / 2000;
-		destrect.Width = (scale * srcrect.Width) / 1000;
-		destrect.Height = (scale * srcrect.Height) / 1000;
-		AlternateSurface->Blit_From(destrect, *SurfacePtr, SurfacePtr->Get_Rect(), false, false);
-	}
-}
-
-
-/// <summary>
 /// Converts a map cell into its location on the preview.
 /// </summary>
 /// <returns>Returns with the preview pixel that the cell falls on.</returns>
@@ -134,12 +80,6 @@ Point2D MapPreviewClass::Cell_To_Preview_Pixel(Cell cell) const
 /// </summary>
 void MapPreviewClass::Create_Preview(void)
 {
-	{
-		static FILE * f = NULL;
-		if (f == NULL) f = fopen("/tmp/preview_create_diag.txt", "w");
-		if (f) { fprintf(f, "Create_Preview enter\n"); fflush(f); }
-	}
-
 	CellClass *cptr;
 
 	Map.Reset_Iterator();
@@ -183,11 +123,6 @@ void MapPreviewClass::Create_Preview(void)
 
 	SurfacePtr = new DSurface(width, height);
 	SurfacePtr->Fill(0);
-
-	{
-		static FILE * f = NULL; if (f == NULL) f = fopen("/tmp/preview_create_diag.txt", "w");
-		if (f) { fprintf(f, "Create_Preview after alloc w=%d h=%d\n", width, height); fflush(f); }
-	}
 
 	Map.Reset_Iterator();
 
@@ -272,11 +207,6 @@ void MapPreviewClass::Create_Preview(void)
 			SurfacePtr->Fill_Rect(SurfacePtr->Get_Rect(), rect, DSurface::Build_Hicolor_Pixel(240, 0, 0));
 			miny = originy;
 		}
-	}
-
-	{
-		static FILE * f = NULL; if (f == NULL) f = fopen("/tmp/preview_create_diag.txt", "w");
-		if (f) { fprintf(f, "Create_Preview after loops cptr=%p\n", (void *)cptr); fflush(f); }
 	}
 
 	SurfacePtr->Unlock();

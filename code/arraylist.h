@@ -399,13 +399,7 @@ char ArrayList<T>::growVector(void)
 	T * newVector = (T*)(new unsigned char[newSlots * sizeof(T)]);
 	memset(newVector, 0, newSlots * sizeof(T));
 
-	/*
-	**	Copy only the old buffer's contents. setSize() has already bumped Entries_
-	**	to the new size before growing, so Entries_ here is the NEW count; the old
-	**	buffer still holds only Slots_ elements. Copying Entries_ of them reads past
-	**	the old allocation (and, under ASan, aborts) whenever the array actually had
-	**	to grow.
-	*/
+	// Entries_ already holds the new count here, but the old buffer has only Slots_ elements.
 	if (Vector_ != NULL && Slots_ > 0)
 		memcpy(newVector, Vector_, Slots_ * sizeof(T));
 

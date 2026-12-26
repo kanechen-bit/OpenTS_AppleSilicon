@@ -7,7 +7,6 @@
  * See LICENSE.md for applicable additional terms and warranty disclaimers.
  ******************************************************************************/
 
-#define INCLUDE_COM
 #include "always.h"
 
 #include "wave.h"
@@ -22,6 +21,7 @@
 #include "ccrand.h"
 #include "cell.h"
 #include "combat.h"
+#include "detmath.h"
 #include "dsurface.h"
 #include "globals.h"
 #include "goptions.h"
@@ -231,7 +231,7 @@ void WaveClass::Init_Statics(void)
 
 	int i;
 	for (i = 0; i < _SINE_TABLE_SIZE; i++) {
-		SineTable[i] = (short)(std::sin(i * _sine_duration) * _sine_amplitude + _offset);
+		SineTable[i] = (short)(DetMath::sin(i * _sine_duration) * _sine_amplitude + _offset);
 	}
 
 	for (i = 0; i < _INTENSITY_TABLE_SIZE; i++) {
@@ -272,7 +272,7 @@ FacingType Facing_Between_Points(Point2D const & pt1, Point2D const & pt2)
 	int xdiff = pt2.X - pt1.X;
 	int ydiff = pt1.Y - pt2.Y;
 
-	double tangent = std::sin(DEG_TO_RAD(22.5)) / std::cos(DEG_TO_RAD(22.5));
+	double tangent = DetMath::sin(DEG_TO_RAD(22.5)) / DetMath::cos(DEG_TO_RAD(22.5));
 
 	if (xdiff != 0) {
 		double slope = (double)ydiff / (double)xdiff;
@@ -466,18 +466,9 @@ void WaveClass::Post_Load(void)
 }
 
 
-/// <summary>
-/// Fetches the class identifier of this object.
-/// This routine is part of the persistence interface. The save game loader uses the
-/// identifier to recreate the object as the right kind of class.
-/// </summary>
-/// <param name="retval">Pointer to the buffer to store the class identifier in.</param>
-/// <returns>Returns with S_OK, or E_POINTER if no buffer was supplied.</returns>
-HRESULT STDMETHODCALLTYPE WaveClass::GetClassID(CLSID * retval)
+ClassID WaveClass::Class_ID(void) const
 {
-	if (retval == NULL) return(E_POINTER);
-	*retval = CLSID_WaveClass;
-	return(S_OK);
+	return(ClassID_WaveClass);
 }
 
 
@@ -620,11 +611,11 @@ void WaveClass::Draw_Sonic(Point2D const & point, Rect const & cliprect)
 			if (Direction > FACING_NE && Direction < FACING_W) {
 				unsigned short base_z = DepthBuffer->Get_Scroll_Delta(zpix);
 				unsigned short zval = base_z - starty - 2;
-				uintptr_t zoffset = DepthBuffer->Get_Buffer_Offset(Point2D(0, starty - TacticalRect.Y));
+				unsigned short * zoffset = DepthBuffer->Get_Buffer_Offset(Point2D(0, starty - TacticalRect.Y));
 				int width = LogicalSurface->Get_Width();
 				int zwidth = DepthBuffer->Get_Buffer_Width();
 
-				if (zoffset + 2 * (width + zwidth * (endy - starty + 1)) < DepthBuffer->Get_Buffer_End()) {
+				if (zoffset + (width + zwidth * (endy - starty + 1)) < DepthBuffer->Get_Buffer_End()) {
 
 					int stride = LogicalSurface->Stride() >> 1;
 					unsigned short * dest = surfptr + starty * stride;
@@ -641,23 +632,23 @@ void WaveClass::Draw_Sonic(Point2D const & point, Rect const & cliprect)
 								xstart = points->X + xoff;
 							}
 
-							zoffset += 2 * xstart;
+							zoffset += xstart;
 							dest += xstart;
 
 							int x;
 							int ypos = abs(y - yoff - WaveStartMiddle.Y);
 							for (x = xstart; x <= xstop; x++) {
-								if (*(unsigned short *)zoffset > zval) {
+								if (*zoffset > zval) {
 									Set_Sonic_Pixel(x, xoff, ypos, y, dest, cliprect);
 								}
-								zoffset += 2;
+								++zoffset;
 								dest++;
 							}
-							zoffset -= 2 * x;
+							zoffset -= x;
 							dest -= x;
 						}
 						dest += stride;
-						zoffset += 2 * zwidth;
+						zoffset += zwidth;
 						zval--;
 						points++;
 					}
@@ -696,12 +687,12 @@ void WaveClass::Draw_Sonic(Point2D const & point, Rect const & cliprect)
 
 			} else {
 
-				uintptr_t zoffset = DepthBuffer->Get_Buffer_Offset(Point2D(0, starty - TacticalRect.Y));
+				unsigned short * zoffset = DepthBuffer->Get_Buffer_Offset(Point2D(0, starty - TacticalRect.Y));
 				int width = LogicalSurface->Get_Width();
 				int rows = endy - starty;
 				int zwidth = DepthBuffer->Get_Buffer_Width();
 
-				if (zoffset + 2 * (width + zwidth * (rows + 1)) < DepthBuffer->Get_Buffer_End()) {
+				if (zoffset + (width + zwidth * (rows + 1)) < DepthBuffer->Get_Buffer_End()) {
 
 					int stride = LogicalSurface->Stride() >> 1;
 					unsigned short * dest = surfptr + endy * stride;
@@ -822,11 +813,11 @@ void WaveClass::Draw_Laser(Point2D const & point, Rect const & cliprect)
 
 				unsigned short base_z = DepthBuffer->Get_Scroll_Delta(zpix);
 				unsigned short depth = base_z - ystart - 2;
-				uintptr_t zoff = DepthBuffer->Get_Buffer_Offset(Point2D(0, ystart - TacticalRect.Y));
+				unsigned short * zoff = DepthBuffer->Get_Buffer_Offset(Point2D(0, ystart - TacticalRect.Y));
 				int surfwidth = LogicalSurface->Get_Width();
 				int zwidth = DepthBuffer->Get_Buffer_Width();
 
-				if (zoff + 2 * (surfwidth + (yend - ystart + 1) * zwidth) < DepthBuffer->Get_Buffer_End()) {
+				if (zoff + (surfwidth + (yend - ystart + 1) * zwidth) < DepthBuffer->Get_Buffer_End()) {
 
 					/*
 					 * The wave lies entirely within the depth buffer, so the depth buffer
@@ -848,23 +839,23 @@ void WaveClass::Draw_Laser(Point2D const & point, Rect const & cliprect)
 								xstart = left;
 							}
 
-							zoff += 2 * xstart;
+							zoff += xstart;
 							scrptr += xstart;
 
 							int x = xstart;
 							for (; x <= xstop; x++) {
-								if (*(unsigned short *)zoff > depth) {
+								if (*zoff > depth) {
 									Set_Laser_Pixel(scrptr, LaserEC);
 								}
-								zoff += 2;
+								++zoff;
 								scrptr++;
 							}
 
-							zoff -= 2 * x;
+							zoff -= x;
 							scrptr -= x;
 						}
 						scrptr += stride;
-						zoff += 2 * zwidth;
+						zoff += zwidth;
 						depth--;
 						points++;
 					}
@@ -1101,7 +1092,7 @@ void WaveClass::Build_Wave_Shape(Coord const & source_coord, Coord const & targe
 	if (dist < dx) dx = dist;
 	if (-dx > dist) dx = -dist;
 
-	double theta = std::acos(dx / dist);
+	double theta = DetMath::acos(dx / dist);
 	if (start_coord.Y > end_coord.Y) {
 		theta = -theta;
 	}

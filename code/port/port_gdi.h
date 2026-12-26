@@ -74,22 +74,6 @@ int    opents_gdi_stretch_blt(void * dest_dc, int dx, int dy, int dw, int dh,
 
 /* --- cursors -------------------------------------------------------------- */
 
-/* Creates a cursor object from a 32bpp top-down color bitmap made by
- * CreateDIBSection (BGRA bytes; the alpha channel carries transparency) plus
- * a hotspot measured from the bitmap's top-left corner. The engine's cursor
- * loader (wincursor.cpp) hands the color bitmap of an ICONINFO here.
- * Returns an opaque handle, or null if the bitmap is unusable. */
-void * opents_cursor_create(void * color_bitmap, int hotx, int hoty);
-
-/* Destroys a cursor made by opents_cursor_create. If the cursor is the one
- * currently shown, the caller is expected to apply another one (or clear)
- * afterwards. */
-void   opents_cursor_destroy(void * cursor);
-
-/* Makes `cursor` the pointer image shown over the game window, or, for a
- * null cursor, stops showing a custom one (the pointer then follows the
- * system's visibility counter). Cheap enough to call on every mouse move. */
-void   opents_cursor_apply(void * cursor);
 
 #ifdef __cplusplus
 }

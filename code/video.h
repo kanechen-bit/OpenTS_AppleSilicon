@@ -11,14 +11,14 @@
 
 #include "nativewindow.hh"
 
+#include <cstdint>
+
 
 // How the presented frame is filtered when the window is larger than it.
 enum VideoScaleMode {
 	VIDEO_SCALE_NEAREST,
 	VIDEO_SCALE_LINEAR,
 	VIDEO_SCALE_PIXELART,
-	VIDEO_SCALE_SUPERSAMPLE,
-	VIDEO_SCALE_ARTCNN,
 };
 
 
@@ -42,26 +42,24 @@ struct VideoScaleInfo
 
 bool Video_Init(NativeWindow const & window, int drawablewidth, int drawableheight, int refreshrate);
 void Video_Shutdown(void);
+bool Video_Renderer_Is_Null(void);
 
 bool Video_Set_Mode(int width, int height);
 void Video_On_Resize(int drawablewidth, int drawableheight);
 void Video_Set_Refresh_Rate(int refreshrate);
 
 void Video_Mark_Dirty(void);
+void Video_Mark_Overlay_Dirty(void);
 void Video_Present(void);
-/*
- * Puts the visible surface on screen even while a composite hold is on. The
- * hold exists to stop a half-built composite reaching the screen; an animation
- * that walks a frame at a time is asking to show exactly those states, so it
- * presents through the hold. See the dialog reveal.
- */
-void Video_Present_Force(void);
 void Video_Present_If_Dirty(void);
-
-// Suspends presentation while a composite is being assembled, so a present
-// cannot catch it half drawn. Release and present once the composite is whole.
-void Video_Hold_Present(bool hold);
+void Video_Present_Now(void);
 
 VideoScaleInfo const & Video_Get_Scale_Info(void);
+
+unsigned int Video_Presents_Per_Second(void);
+unsigned int Video_Present_Interval(void);
+
+std::uint64_t Video_Present_Count(void);
+std::uint64_t Video_Frame_Upload_Count(void);
 
 int * EnumDisplayModes(int minwidth, int minheight, int maxwidth, int maxheight);

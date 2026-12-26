@@ -118,11 +118,8 @@ int FileStraw::Get(void * source, int slen)
 			if (!File->Open(FileClass::READ)) return(0);
 		}
 
-		int r = File->Read(source, slen);
-		if (slen >= 60) OPENTS_IF_IO_TRACE fprintf(stderr, "[PORTFS] FileStraw::Get(%d) -> %d\n", slen, r);
-		return(r);
+		return(File->Read(source, slen));
 	}
-	if (slen >= 60) OPENTS_IF_IO_TRACE fprintf(stderr, "[PORTFS] FileStraw::Get(%d) REJECTED valid=%d\n", slen, (int)Valid_File());
 	return(0);
 }
 

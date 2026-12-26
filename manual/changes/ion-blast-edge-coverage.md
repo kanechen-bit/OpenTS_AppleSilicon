@@ -6,4 +6,4 @@ targets: []
 credit: [ZivDero]
 ---
 
-An ion cannon blast against the bottom of the view left an undisturbed band there: the drawer kept a seven-row margin above the bottom, which the original code needed to keep the warp's fetches inside the view. The fetches are now held inside the view where they are taken, so the margin is gone and the warp reaches the edge. In the lowest rows a fetch from below would leave the view, so those pixels are left alone and the warp quiets toward the edge.
+An ion blast's ripple now reaches the bottom of the view instead of leaving a seven-row band undisturbed. Pixels near the bottom move less when their replacement would come from outside the view.

@@ -57,11 +57,6 @@
 
 #include <cstdio>
 
-/*
- * Unused, only ever nulled in HouseClass DTOR
- */
-HouseClass *UnusedHouse = NULL;
-
 
 char const * const BaseClass::INI_NAME = "Base";
 
@@ -547,31 +542,6 @@ void BaseClass::Write_INI(CCINIClass & ini, char const * hname)
 /// Reads the base back in from a save game.
 /// </summary>
 /// <returns>Returns with the result reported by the stream read.</returns>
-HRESULT STDMETHODCALLTYPE BaseClass::Load(IStream *stream)
-{
-	SaveStreamClass savestream(stream, SaveStreamClass::MODE_LOAD);
-	savestream.Set_Context("BaseClass");
-	Serialize(savestream);
-	return(savestream.Result());
-}
-
-
-/// <summary>
-/// Writes the base out to a save game.
-/// </summary>
-/// <returns>Returns with the result reported by the stream write.</returns>
-HRESULT STDMETHODCALLTYPE BaseClass::Save(IStream * stream)
-{
-	SaveStreamClass savestream(stream, SaveStreamClass::MODE_SAVE);
-	Serialize(savestream);
-	return(savestream.Result());
-}
-
-
-/// <summary>
-/// Lists the members the base plan holds.
-/// </summary>
-/// <param name="stream">The stream carrying the members.</param>
 void BaseClass::Serialize(SaveStreamClass & stream)
 {
 	stream.Serialize(Nodes);
@@ -588,8 +558,7 @@ void BaseClass::Serialize(SaveStreamClass & stream)
 
 /// <summary>
 /// Adds the base to the running game state checksum.
-/// This routine is used by the multiplayer sync check. Only the node list is submitted,
-/// since that is what distinguishes one house's base plan from another.
+/// This routine is used by the multiplayer sync check.
 /// </summary>
 void BaseClass::Compute_CRC(CRCEngine & crc) const
 {
@@ -599,4 +568,26 @@ void BaseClass::Compute_CRC(CRCEngine & crc) const
 		crc(Nodes[i].CellID.X);
 		crc(Nodes[i].CellID.Y);
 	}
+
+	crc(InnerCells.Count());
+	for (int i = 0; i < InnerCells.Count(); i++) {
+		crc(InnerCells[i].X);
+		crc(InnerCells[i].Y);
+	}
+	crc(OuterCells.Count());
+	for (int i = 0; i < OuterCells.Count(); i++) {
+		crc(OuterCells[i].X);
+		crc(OuterCells[i].Y);
+	}
+	crc(PlacementCenter.X);
+	crc(PlacementCenter.Y);
+	crc(BaseAreaRect.X);
+	crc(BaseAreaRect.Y);
+	crc(BaseAreaRect.Width);
+	crc(BaseAreaRect.Height);
+	crc(LastBaseAreaRect.X);
+	crc(LastBaseAreaRect.Y);
+	crc(LastBaseAreaRect.Width);
+	crc(LastBaseAreaRect.Height);
+	if (House != NULL) crc(House->Fetch_ID());
 }

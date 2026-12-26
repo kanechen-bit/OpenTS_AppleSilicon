@@ -1,13 +1,14 @@
 ---
 key: Vegetation
-summary: How thickly a generated map is planted with green ground and trees, as a figure from 0 to 100.
+summary: How thickly a generated map is planted with green ground and woods, as a figure from 0 to 100.
 see_also: [Biome, UrbanPresence]
 when_omitted:
-  kind: unchanged
-  note: The read passes the current setting through, and the generator's settings outlive one map, so an omitted assignment keeps whatever the last map built in this session left behind.
+  kind: value
+  value: "0"
+  note: No green ground and no woods are planted. Rough ground, sand and rock patches still appear at their fixed rates.
 ---
 
-Each cell is given a chance of each kind of ground cover before any of it is planted, and the figure scales those chances as a percentage. It reaches the green ground and the woods only: the rough ground and the sand are given fixed chances per biome and are laid down at the same rate whatever the figure says. [Map seed files](/formats/map-seed/) covers the section it is written in.
+`Vegetation` scales the chance that a cell starts a patch of green ground or a wood, as a percentage of the biome's full chance. Rough ground, sand and the rock patches on tundra and taiga keep fixed chances whatever the figure. [Map seed files](/formats/map-seed/) covers the section it is written in.
 
 ```ini title="map seed file"
 [RandomMap]
@@ -15,6 +16,13 @@ Biome=2
 Vegetation=70
 ```
 
-The chances are small even at the full figure, and differ per biome: a temperate or mutated cell then has one chance in fifty of green ground and about one in three hundred of a wood, while a desert cell has no chance of green ground at all and is given sand instead. A cell on a shoreline is treated far more generously — its green and wood chances are the scaled figures multiplied by ten, which is what puts the trees along the water.
+The table gives each cell's chance at `Vegetation=100`. At `50` each chance is half as large.
 
-At `0` no green ground and no woods are seeded anywhere, and the map is left with only its rough patches, its sand and whatever the settlement and tiberium passes add.
+| Biome | Green ground | Wood |
+| --- | --- | --- |
+| Temperate, mutated | 1 in 50 | About 1 in 330 |
+| Desert | Never | 1 in 1,000 |
+| Tundra | Never | 1 in 2,000 |
+| Taiga | Never | About 1 in 670 |
+
+The figure changes how many patches and woods start, not how large they grow or how densely a wood is planted. [Random map generation](/systems/map-generation/#ground-cover) explains which cells can start a patch and how patches spread.

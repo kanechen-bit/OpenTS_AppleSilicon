@@ -11,12 +11,7 @@
  * disclaimers apply; see LICENSE.md.
  ******************************************************************************/
 
-#define INCLUDE_COM
 #include "always.h"
-
-#include <sys/mman.h>
-#include <unistd.h>
-#include <errno.h>
 
 #include "tactical.h"
 
@@ -24,11 +19,6 @@
 #include "_convert.h"
 #include "_font.h"
 #include "_map.h"
-#include "_palette.h"
-#include "abuffer.h"
-#include "alphalighting.h"
-#include "globals.h"
-#include "isotype.h"
 #include "_rect.h"
 #include "_rtti.h"
 #include "_rules.h"
@@ -44,6 +34,7 @@
 #include "convert.h"
 #include "coord.h"
 #include "data.h"
+#include "detmath.h"
 #include "dialog.h"
 #include "display.h"
 #include "draw.h"
@@ -52,6 +43,7 @@
 #include "font.h"
 #include "globals.h"
 #include "house.h"
+#include "houstype.h"
 #include "incdec.h"
 #include "inline.h"
 #include "ionblast.h"
@@ -77,8 +69,10 @@
 
 #include "ramp.hh"
 #include "scrspeed.hh"
+#include "side.h"
 
 #include <utility>
+#include <vector>
 
 
 extern Point2D Lerp(Point2D const & a, Point2D const & b, float t);
@@ -107,8 +101,6 @@ DynamicVectorClass<ShadowControlClass *> Tactical::ShadowControls;
 /// </summary>
 Tactical::Tactical(void) :
 	LastAIFrame(-1),
-	field_58(0),
-	field_59(0),
 	TacPixelX(0),
 	TacPixelY(0),
 	LastTacPixelX(0),
@@ -123,7 +115,6 @@ Tactical::Tactical(void) :
 	DesiredTacticalCoord(0,0),
 	IsFirstRender(true),
 	IsToRedraw(false),
-	UnusedBool(false),
 	VisibleCellRect(RECT_NONE),
 	RubberBandStart(0,0),
 	RubberBandEnd(0,0),
@@ -264,7 +255,7 @@ int Tactical::Z_Lepton_To_Pixel(LEPTON lepton)
 	int fudge = 0;
 
 	static double pixels_per_lepton = ISO_TILE_PIXEL_W / CELL_LEPTON_DIAG;
-	static double z_pixels_per_lepton = std::sin(RAD_60) * pixels_per_lepton;
+	static double z_pixels_per_lepton = DetMath::sin(RAD_60) * pixels_per_lepton;
 
 	if (lepton >= (CELL_LEPTON * 3) + (CELL_LEPTON / 2) + 40) {
 		fudge = 1;
@@ -281,7 +272,7 @@ int Tactical::Z_Lepton_To_Pixel(LEPTON lepton)
 /// <returns>Returns with the height that the pixel lift stands for.</returns>
 LEPTON Tactical::Pixel_To_Z_Lepton(int pixel)
 {
-	static double z_leptons_per_pixel = CELL_LEPTON_DIAG / (std::sin(RAD_60) * ISO_TILE_PIXEL_W);
+	static double z_leptons_per_pixel = CELL_LEPTON_DIAG / (DetMath::sin(RAD_60) * ISO_TILE_PIXEL_W);
 
 	return(LEPTON(z_leptons_per_pixel * (pixel - 0.5)));
 }
@@ -441,10 +432,6 @@ void Tactical::Setup_Trigger_Scroll(Coord const & coord, int speed)
 void Tactical::AI(void)
 {
 	bool coordchanged = false;
-
-	if (Session.Play) {
-		return;
-	}
 
 	if (LastAIFrame != Frame) {
 		if (ScenarioActive) {
@@ -1202,11 +1189,11 @@ void Tactical::Render(Surface & surface, bool fullredraw, int drawpass)
 			Register_Dirty_Buildings(Rect(TacticalRect.X - 64, TacticalRect.Y - 64, TacticalRect.Width + 128, TacticalRect.Height + 128));
 		}
 
-	Surface * prevlogical = LogicalSurface;
-	LogicalSurface = TileSurface;
-	LogicalSurface->Lock();
+		Surface * prevlogical = LogicalSurface;
+		LogicalSurface = TileSurface;
+		LogicalSurface->Lock();
 
-	if (drawpass == DRAW_PASS_BACKGROUND || drawpass == DRAW_PASS_FULL) {
+		if (drawpass == DRAW_PASS_BACKGROUND || drawpass == DRAW_PASS_FULL) {
 
 			/*
 			 * Build the two redraw strips that the pan exposed. 'xpanrect' is the full-height strip
@@ -1322,7 +1309,7 @@ void Tactical::Render(Surface & surface, bool fullredraw, int drawpass)
 		for (i = 0; i < CurrentObject.Count(); i++) {
 			ObjectClass * object = CurrentObject[i];
 			if (object->Is_Techno() && ((TechnoClass*)object)->IsSelected) {
-				if (TechnoClass::ActionLines == true && ((TechnoClass*)object)->House->Is_Player_Control()) {
+				if (TechnoClass::ActionLines == true && ((TechnoClass*)object)->House->Is_Player_Commanded()) {
 					((TechnoClass*)object)->Draw_Action_Line();
 				}
 			}
@@ -1366,10 +1353,8 @@ void Tactical::Clear_Caption_Text(void)
 
 
 /// <summary>
-/// Draws a line of text across the middle of the tactical view.
-/// This routine paints straight onto the composite surface with GDI, so it does nothing
-/// unless that surface can hand out a device context. It also stays quiet while the map
-/// editor is running.
+/// Draws caption text with a black shadow across the middle of the tactical view.
+/// Its color is drawn from the side-specific ScreenTextColor, or white if none is defined for the player's side.
 /// </summary>
 /// <param name="text">The text to display. A NULL or empty string draws nothing.</param>
 void Tactical::Draw_Screen_Text(char const * text)
@@ -1385,13 +1370,22 @@ void Tactical::Draw_Screen_Text(char const * text)
 		Rect rect = TacticalRect;
 		HDC hdc = surface->GetDC();
 		if (hdc != NULL) {
-			HFONT font = CreateFont(28, 20, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, ANSI_CHARSET, OUT_RASTER_PRECIS, CLIP_DEFAULT_PRECIS, PROOF_QUALITY, FF_SWISS | DEFAULT_PITCH, NULL);
+			HFONT font = CreateFont(48, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, ANSI_CHARSET, OUT_RASTER_PRECIS, CLIP_DEFAULT_PRECIS, PROOF_QUALITY, FF_SWISS | DEFAULT_PITCH, NULL);
 			HGDIOBJ h = SelectObject(hdc, font);
 			Point2D point = Point2D(TacticalRect.Width / 2, TacticalRect.Height / 2);
 			SetBkMode(hdc, TRANSPARENT);
 			SetTextAlign(hdc, TA_CENTER);
-			SetTextColor(hdc, RGB(255, 255, 255));
+			SetTextColor(hdc, RGB(0, 0, 0));
+			TextOut(hdc, rect.X + point.X + 3, rect.Y + point.Y + 3, text, strlen(text));
+
+			RGBClass text_color = SCREEN_TEXT_DEFAULT_COLOR;
+			if (PlayerPtr != nullptr && PlayerPtr->Class->Side != SIDE_NONE) {
+				text_color = Sides[PlayerPtr->Class->Side]->ScreenTextColor;
+			}
+
+			SetTextColor(hdc, RGB(text_color.Get_Red(), text_color.Get_Green(), text_color.Get_Blue()));
 			TextOut(hdc, rect.X + point.X, rect.Y + point.Y, text, strlen(text));
+
 			SelectObject(hdc, h);
 			DeleteObject(font);
 			surface->ReleaseDC(hdc);
@@ -2557,6 +2551,8 @@ bool Tactical::Clamp_To_Tactical_Rect(Point2D & pixel)
  *                                                                                             *
  * INPUT:   cell     -- The cell to examine.                                                   *
  *                                                                                             *
+ *          house    -- The house whose shroud or fog is examined.                             *
+ *                                                                                             *
  * OUTPUT:  Returns with the shadow icon to use. -2= all black.                                *
  *                                                -1= map cell.                                *
  *                                                                                             *
@@ -2567,7 +2563,7 @@ bool Tactical::Clamp_To_Tactical_Rect(Point2D & pixel)
  *   04/04/1994 JLB : Revamped for new shadow icon method.                                     *
  *   04/30/1994 JLB : Converted to member function.                                            *
  *=============================================================================================*/
-int Tactical::Cell_Shadow(Cell const & cell, bool fog)
+int Tactical::Cell_Shadow(Cell const & cell, bool fog, HouseClass const * house)
 {
 	static char const _shadow[1 << FACING_COUNT]={
 		-1,33, 2, 2,34,37, 2, 2,
@@ -2615,9 +2611,9 @@ int Tactical::Cell_Shadow(Cell const & cell, bool fog)
 		/*
 		**	Presume solid black if that is what is here already.
 		*/
-		if (!cellptr->IsFogVisible && !cellptr->IsFogMapped) value = -2;
+		if (!cellptr->IsFogVisible[house] && !cellptr->IsFogMapped[house]) value = -2;
 
-		if (cellptr->IsFogMapped /*&& !cellptr->IsFogVisible*/) {
+		if (cellptr->IsFogMapped[house] /*&& !cellptr->IsFogVisible*/) {
 			/*
 			**	Build an index into the lookup table using all 8 surrounding cells.
 			**	We're mapping a revealed cell and we only care about the existence
@@ -2626,21 +2622,21 @@ int Tactical::Cell_Shadow(Cell const & cell, bool fog)
 			*/
 			Cell c;
 			c = cell + Cell(-1, -1);
-			if (!Map[c].IsFogMapped) index |= 0x40;
+			if (!Map[c].IsFogMapped[house]) index |= 0x40;
 			c = cell + Cell(+0, -1);
-			if (!Map[c].IsFogMapped) index |= 0x80;
+			if (!Map[c].IsFogMapped[house]) index |= 0x80;
 			c = cell + Cell(+1, -1);
-			if (!Map[c].IsFogMapped) index |= 0x01;
+			if (!Map[c].IsFogMapped[house]) index |= 0x01;
 			c = cell + Cell(-1, +0);
-			if (!Map[c].IsFogMapped) index |= 0x20;
+			if (!Map[c].IsFogMapped[house]) index |= 0x20;
 			c = cell + Cell(+1, +0);
-			if (!Map[c].IsFogMapped) index |= 0x02;
+			if (!Map[c].IsFogMapped[house]) index |= 0x02;
 			c = cell + Cell(-1, +1);
-			if (!Map[c].IsFogMapped) index |= 0x10;
+			if (!Map[c].IsFogMapped[house]) index |= 0x10;
 			c = cell + Cell(+0, +1);
-			if (!Map[c].IsFogMapped) index |= 0x08;
+			if (!Map[c].IsFogMapped[house]) index |= 0x08;
 			c = cell + Cell(+1, +1);
-			if (!Map[c].IsFogMapped) index |= 0x04;
+			if (!Map[c].IsFogMapped[house]) index |= 0x04;
 
 			value = _shadow[index];
 		}
@@ -2649,9 +2645,9 @@ int Tactical::Cell_Shadow(Cell const & cell, bool fog)
 		/*
 		**	Presume solid black if that is what is here already.
 		*/
-		if (!cellptr->IsVisible && !cellptr->IsMapped) value = -2;
+		if (!cellptr->IsVisible[house] && !cellptr->IsMapped[house]) value = -2;
 
-		if (cellptr->IsMapped /*&& !cellptr->IsVisible*/) {
+		if (cellptr->IsMapped[house] /*&& !cellptr->IsVisible*/) {
 			/*
 			**	Build an index into the lookup table using all 8 surrounding cells.
 			**	We're mapping a revealed cell and we only care about the existence
@@ -2660,21 +2656,21 @@ int Tactical::Cell_Shadow(Cell const & cell, bool fog)
 			*/
 			Cell c;
 			c = cell + Cell(-1, -1);
-			if (!Map[c].IsMapped) index |= 0x40;
+			if (!Map[c].IsMapped[house]) index |= 0x40;
 			c = cell + Cell(+0, -1);
-			if (!Map[c].IsMapped) index |= 0x80;
+			if (!Map[c].IsMapped[house]) index |= 0x80;
 			c = cell + Cell(+1, -1);
-			if (!Map[c].IsMapped) index |= 0x01;
+			if (!Map[c].IsMapped[house]) index |= 0x01;
 			c = cell + Cell(-1, +0);
-			if (!Map[c].IsMapped) index |= 0x20;
+			if (!Map[c].IsMapped[house]) index |= 0x20;
 			c = cell + Cell(+1, +0);
-			if (!Map[c].IsMapped) index |= 0x02;
+			if (!Map[c].IsMapped[house]) index |= 0x02;
 			c = cell + Cell(-1, +1);
-			if (!Map[c].IsMapped) index |= 0x10;
+			if (!Map[c].IsMapped[house]) index |= 0x10;
 			c = cell + Cell(+0, +1);
-			if (!Map[c].IsMapped) index |= 0x08;
+			if (!Map[c].IsMapped[house]) index |= 0x08;
 			c = cell + Cell(+1, +1);
-			if (!Map[c].IsMapped) index |= 0x04;
+			if (!Map[c].IsMapped[house]) index |= 0x04;
 
 			value = _shadow[index];
 		}
@@ -2720,48 +2716,67 @@ void Tactical::Update_Visible_Cells(void)
 
 
 /// <summary>
-/// Computes an object's on-screen pixel position, clip-tests it against the tactical window
-/// (with a 6-tile edge zone), and if visible draws its pre- and post-render decorations.
+/// Draws the move flashes that belong in the display layer, in the order they started. A
+/// flash is not drawn while a delay between its loops pauses it, or while its type sets
+/// ShouldFogRemove and its cell is fogged.
 /// </summary>
-/// <param name="object">The object whose pre- and post-render decorations are drawn.</param>
-/// <param name="cliprect">The clipping rectangle passed to the draw routines.</param>
-void Tactical::Draw_Render_Hooks(ObjectClass * object, Rect const & cliprect)
+static void Render_Move_Flashes(LayerType layer)
 {
-	Point2D pixel;
-	if (TacticalMap->Coord_To_Pixel(object->Center_Coord(), pixel)) {
-		object->Draw_Pre_Render(pixel, cliprect);
-		object->Draw_Post_Render(pixel, cliprect);
+	for (MoveFlashClass const & anim : MoveFlashClass::All()) {
+		if (anim.In_Which_Layer() != layer || anim.Is_Delayed()) {
+			continue;
+		}
+
+		if (MainWindow && !Debug_Map && Map.Is_Fogged(anim.Center_Coord()) && anim.Class_Of()->IsShouldFogRemove) {
+			continue;
+		}
+
+		Point2D point;
+		if (TacticalMap->Coord_To_Pixel(anim.Center_Coord(), point)) {
+			anim.Draw_It(point, TacticalRect);
+		}
 	}
 }
 
 
 /// <summary>
-/// Renders every object in each display layer (and, after the ground layer, the overlay sprites
-/// of placed buildings). Each object kind takes a slightly different path: buildings and static
-/// terrain draw only their selection brackets and decorations here (buildings additionally render
-/// their body), animating terrain and animations render normally unless fog hides them, and mobile
-/// objects run their pre-render hook, render their body, then run their post-render hook.
+/// Renders tactical objects in display-layer order. Fog can hide animating terrain and animations,
+/// and static terrain is left to the cached tile surface. Selection boxes, health bars, pips and
+/// other post-render decorations appear in front of objects, with building overlays drawn on top.
 /// </summary>
 /// <param name="forced">Forwarded to each object's Render to force a full redraw.</param>
 void Tactical::Draw_Objects(bool forced)
 {
+	struct Decorated {
+		ObjectClass * Object;
+		Point2D Pixel;
+	};
+	static std::vector<Decorated> decorated;
+	decorated.clear();
+
 	for (int layer = LAYER_FIRST; layer < LAYER_COUNT; layer++) {
+
+		// Move flashes are in no display layer; in the ground layer they go behind the objects.
+		if (layer == LAYER_GROUND) {
+			Render_Move_Flashes((LayerType)layer);
+		}
+
 		for (int index = 0; index < DisplayClass::Layer[layer].Count(); index++) {
 			ObjectClass * obj = DisplayClass::Layer[layer][index];
 			RTTIType rtti = obj->RTTI;
 
-			if (rtti == RTTI_BUILDING || (rtti == RTTI_TERRAIN && !((TerrainClass *)obj)->Is_Animating())) {
-
-				/*
-				 * Buildings and terrain that is standing still get their decorations drawn
-				 * here, but only the building renders its body. Terrain that never moves was
-				 * already laid into the cached tile surface by the background pass, so
-				 * drawing it a second time would merely cost time.
-				 */
-				Draw_Render_Hooks(obj,TacticalRect);
-				if (rtti == RTTI_BUILDING) {
-					obj->Render(TacticalRect, forced, true);
+			if (rtti == RTTI_BUILDING) {
+				Point2D pixel;
+				if (TacticalMap->Coord_To_Pixel(obj->Center_Coord(), pixel)) {
+					obj->Draw_Pre_Render(pixel, TacticalRect);
+					decorated.push_back({obj, pixel});
 				}
+				obj->Render(TacticalRect, forced, true);
+			}
+			else if (rtti == RTTI_TERRAIN && !((TerrainClass *)obj)->Is_Animating()) {
+
+				// Terrain that is standing still is already in the cached tile surface.
+				continue;
 			}
 			else if (rtti == RTTI_TERRAIN) {
 
@@ -2793,11 +2808,6 @@ void Tactical::Draw_Objects(bool forced)
 			}
 			else {
 
-				/*
-				 * Everything else is a mobile object, and mobile objects are drawn between
-				 * their two decoration hooks so that the shadow and the selection box end
-				 * up on the correct side of the body.
-				 */
 				if (rtti == RTTI_UNIT || rtti == RTTI_AIRCRAFT || rtti == RTTI_INFANTRY) {
 
 					/// The results of both calls are discarded.
@@ -2817,27 +2827,29 @@ void Tactical::Draw_Objects(bool forced)
 				if (TacticalMap->Coord_To_Pixel(obj->Center_Coord(), pixel)) {
 					obj->Draw_Pre_Render(pixel, TacticalRect);
 					obj->Render(TacticalRect, forced, false);
-					obj->Draw_Post_Render(pixel, TacticalRect);
+					decorated.push_back({obj, pixel});
 				}
 			}
 		}
 
-		if (layer == LAYER_GROUND) {
+		if (layer != LAYER_GROUND) {
+			Render_Move_Flashes((LayerType)layer);
+		}
+	}
 
-			/*
-			 * The ground layer is finished, so the pieces that hang off a building -- its
-			 * turret, its sand bags, whatever art is attached to it -- are laid over the
-			 * top of it now, before the layers above the ground are drawn.
-			 */
-			for (int bindex = 0; bindex < Buildings.Count(); bindex++) {
-				BuildingClass * bptr = Buildings[bindex];
-				if (bptr->IsDown) {
-					Point2D pixel;
-					if (Coord_To_Pixel(bptr->Render_Coord(), pixel)) {
-						Rect rect = TacticalRect;
-						bptr->Draw_Overlays(pixel, rect);
-					}
-				}
+	for (Decorated const & entry : decorated) {
+		entry.Object->Draw_Post_Render(entry.Pixel, TacticalRect);
+	}
+
+	// Draw repair wrenches, power-off icons, selection text and factory cameos last
+	// so selection boxes and health bars cannot cover them.
+	for (int bindex = 0; bindex < Buildings.Count(); bindex++) {
+		BuildingClass * bptr = Buildings[bindex];
+		if (bptr->IsDown) {
+			Point2D pixel;
+			if (Coord_To_Pixel(bptr->Render_Coord(), pixel)) {
+				Rect rect = TacticalRect;
+				bptr->Draw_Overlays(pixel, rect);
 			}
 		}
 	}
@@ -3200,7 +3212,7 @@ ObjectClass * Tactical::Get_Selectable_Object(Point2D const & point)
 
 			if (tech != NULL) {
 				if (obj->IsActive && !tech->IsInLimbo) {
-					if (tech->IsOwnedByPlayer || tech->Cloak != CLOAKED || tech->Is_Sensed_By_Player()) {
+					if (PlayerPtr->Is_Ally(tech) || tech->Cloak != CLOAKED || tech->Is_Sensed_By_Player()) {
 						pass = true;
 					}
 				}
@@ -3310,7 +3322,7 @@ void Tactical::Select_These(Rect const & rect, void (*select_callback)(ObjectCla
 				}
 
 				HouseClass * hptr = obj->Owner_HouseClass();
-				if (hptr != NULL && hptr->Is_Player_Control() &&
+				if (hptr != NULL && hptr->Is_Player_Commanded() &&
 					obj->Class_Of()->IsSelectable &&
 					(obj->RTTI != RTTI_BUILDING || force)) {
 					if (obj->Select()) {
@@ -3342,7 +3354,7 @@ void Tactical::Select_These(Rect const & rect, void (*select_callback)(ObjectCla
  *=============================================================================================*/
 void Tactical::Flag_Cell(CellClass & cell)
 {
-	if (Map.DrawFlags == GS_REDRAW_DIRTY && cell.LastRedrawFrame != Frame && cell.IsMapped) {
+	if (Map.DrawFlags == GS_REDRAW_DIRTY && cell.LastRedrawFrame != Frame && cell.IsMapped[PlayerPtr]) {
 		cell.LastRedrawFrame = Frame;
 
 		Coord coord = cell.Cell_Coord();
@@ -3350,7 +3362,7 @@ void Tactical::Flag_Cell(CellClass & cell)
 		Coord ground = Coord(coord.X, coord.Y, 0);
 
 		Point2D pixel;
-		if (cell.IsMapped && cell.IsVisible) {
+		if (cell.IsMapped[PlayerPtr] && cell.IsVisible[PlayerPtr]) {
 			Coord_To_Pixel(ground, pixel);
 		} else {
 			pixel = Coord_To_Pixel_Absolute(ground);
@@ -3391,7 +3403,15 @@ void Tactical::Reset_Dirty_Rectangles(void)
 /// <param name="inshroud">Should the line be drawn through shrouded/unmapped cells?</param>
 void Tactical::Draw_Rally_Points(bool inshroud)
 {
-	static bool _pattern[8] = {
+	static bool _pattern[16] = {
+		true,
+		true,
+		true,
+		true,
+		true,
+		false,
+		false,
+		false,
 		true,
 		true,
 		true,
@@ -3430,9 +3450,7 @@ void Tactical::Draw_Rally_Points(bool inshroud)
 			continue;
 		}
 
-		if (building->Class->ToBuild != RTTI_INFANTRYTYPE &&
-			building->Class->ToBuild != RTTI_UNITTYPE &&
-			building->Class->ToBuild != RTTI_AIRCRAFTTYPE) {
+		if (!building->Is_Move_Override()) {
 			continue;
 		}
 
@@ -3478,7 +3496,15 @@ void Tactical::Draw_Rally_Points(bool inshroud)
 /*
  * Dash pattern for the animated "marching" line that joins the selected waypoint path.
  */
-static bool Draw_WaypointPoint_Line_Style[8] = {
+static bool Draw_WaypointPoint_Line_Style[16] = {
+	true,
+	true,
+	true,
+	true,
+	true,
+	false,
+	false,
+	false,
 	true,
 	true,
 	true,
@@ -3733,17 +3759,37 @@ bool Tactical::Draw_3D_Line(Coord const & coord1, Coord const & coord2, int colo
 }
 
 
-/// <summary>
-/// Fetches the class identifier of the tactical map.
-/// This routine is used by the persistence system to recognize the object when it is read
-/// back out of a save game.
-/// </summary>
-/// <returns>Returns with S_OK, or E_POINTER if no destination was supplied.</returns>
-HRESULT STDMETHODCALLTYPE Tactical::GetClassID(CLSID * retval)
+ClassID Tactical::Class_ID(void) const
 {
-	if (retval == NULL) return(E_POINTER);
-	*retval = CLSID_TacticalMapClass;
-	return(S_OK);
+	return(ClassID_TacticalMapClass);
+}
+
+
+/// <summary>
+/// Writes the tactical map's members to the save stream. The record has no swizzle identity,
+/// since no saved pointer can name the map.
+/// </summary>
+/// <returns>bool; Was the record written whole?</returns>
+bool Tactical::Save(SaveStreamClass & stream, bool)
+{
+	Serialize(stream);
+	return(!stream.Was_Error());
+}
+
+
+/// <summary>
+/// Reads the tactical map's members back from the save stream.
+/// </summary>
+/// <returns>bool; Was the record read whole?</returns>
+bool Tactical::Load(SaveStreamClass & stream)
+{
+	char const * const outertype = stream.Context_Type();
+	SwizzleIDType const outerid = stream.Context_ID();
+	stream.Set_Context(typeid(*this).name(), 0);
+	Serialize(stream);
+	stream.Set_Context(outertype, outerid);
+
+	return(!stream.Was_Error());
 }
 
 
@@ -3753,12 +3799,8 @@ HRESULT STDMETHODCALLTYPE Tactical::GetClassID(CLSID * retval)
 /// <param name="stream">The stream carrying the members.</param>
 void Tactical::Serialize(SaveStreamClass & stream)
 {
-	BASECLASS::Serialize(stream);
-
 	stream.Serialize(ScreenText);
 	stream.Serialize(LastAIFrame);
-	stream.Serialize(field_58);
-	stream.Serialize(field_59);
 	stream.Serialize(TacPixelX);
 	stream.Serialize(TacPixelY);
 	stream.Serialize(LastTacPixelX);
@@ -3775,7 +3817,6 @@ void Tactical::Serialize(SaveStreamClass & stream)
 	stream.Serialize(DesiredTacticalCoord);
 	stream.Serialize(IsFirstRender);
 	stream.Serialize(IsToRedraw);
-	stream.Serialize(UnusedBool);
 	stream.Serialize(VisibleCellRect);
 	stream.Serialize(RubberBandStart);
 	stream.Serialize(RubberBandEnd);

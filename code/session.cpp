@@ -48,6 +48,7 @@
 
 #include "session.h"
 
+#include "_deploymentconfig.h"
 #include "_keyboar.h"
 #include "_map.h"
 #include "_rules.h"
@@ -56,27 +57,32 @@
 #include "conquer.h"
 #include "data.h"
 #include "dbgprint.h"
+#include "deploymentconfig.h"
 #include "gamedirs.h"		// for Search_Files.
 #include "globals.h"
 #include "ipxmgr.h"
 #include "language/language.h"
+#include "launcher.h"
 #include "msgloop.h"
 #include "netglobal.h"
 #include "progress.h"
 #include "queue.h"
 #include "rules.h"
+#include "savemgr.h"
 #include "savestream.h"
 #include "scenario.h"
-#include "spawner.h"
+#include "scheme.h"
 #include "spawnhouse.h"
 #include "special.h"
 #include "stats.h"
 #include "xstraw.h"
-#include "mixfile.h"		// MixFileClass::Find_Member_Containing -- TS 2.03 scenario index fallback
 
 #include <algorithm>
+#include <chrono>
 #include <ctime> // for station ID computation
 #include <dos.h> // for station ID computation
+#include <thread>
+#include <winsock.h> // for ntohl
 
 
 /***************************** Globals *************************************/
@@ -174,6 +180,8 @@ SessionClass::SessionClass(void)
 	Options.AutoDeployMCV = false;
 	Options.AttackNeutralUnits = false;
 	Options.ScrapMetal = false;
+	Options.SharedControl = false;
+	Options.PlayMovies = false;
 	Options.AIDifficulty = DIFF_NORMAL;
 
 	UniqueID = 0;
@@ -203,14 +211,15 @@ SessionClass::SessionClass(void)
 
 	MaxAhead = FrameSendRate * 3;
 	MaxMaxAhead = MaxAhead;
+	NetworkTimingReports.Reset();
+	NetworkTimingPolicy.Reset(0);
+	PendingNetworkTiming.reset();
+	NetworkTimingPolicyOwner = -1;
 
 	ConnTimeout = 60 * TIMER_SECOND;
 	ReconnectTimeout = 40 * TIMER_SECOND;
 
 	memset(ConnectionStats, 0, sizeof(ConnectionStats));
-
-	PrecalcMaxAhead = 0;
-	PrecalcDesiredFrameRate = 0;
 
 	ShowInternetDebug = false;
 
@@ -221,15 +230,11 @@ SessionClass::SessionClass(void)
 	MessageTarget = -1;
 	LastMessage[0] = 0;
 
-	RecordFile.Set_Name("RECORD.BIN");  // always uses this name
-	Record= 0;                          // set via command line
-	Play = 0;                           // set via command line
-	Attract = 0;                        // set via command line
-
 	NetStealth = 0;
 	NetOpen = 0;
-	PlayMovies = false;
 	SkipScoreScreen = false;
+	QuickMatch = false;
+	LocalPlayer = -1;
 	LoadScreen[0] = '\0';
 	LoadScreenX = 0;
 	LoadScreenY = 0;
@@ -247,14 +252,7 @@ SessionClass::SessionClass(void)
 	memset(KickVoteCount, 0, sizeof(KickVoteCount));
 	memset(KickVoteWho, -1, sizeof(KickVoteWho));
 
-	TrapFrame = 0x7fffffff;     // frame to start trapping object values at
-	TrapObjType = RTTI_NONE;    // type of object to trap
-	TrapObject.Ptr.All = NULL;  // ptr to object being trapped
-	TrapCoord = COORD_NONE;     // COORDINATE of object to trap
-	TrapTarget.Invalidate();    // TARGET value of object to trap
-	TrapCell = NULL;            // for trapping a cell
 	TrapCheckHeap = 0;          // start checking the Heap
-	TrapPrintCRC = 0;           // output CRC file
 	ForceDesyncFrame = -1;      // deliberate checksum mismatch, disarmed
 }	// end of SessionClass
 
@@ -299,7 +297,7 @@ void SessionClass::One_Time(void)
 	//Read_MultiPlayer_Settings();
 
 	// A client-launched game names its scenario outright and never shows the map list.
-	if (!Spawner_Is_Requested()) {
+	if (!Launch::Is_Game_Requested()) {
 		Read_Scenario_Descriptions();
 	}
 
@@ -359,7 +357,7 @@ int SessionClass::Create_Connections(void)
 	DebugString("Entering Create_Connections\n");
 
 
-	if (Session.Type != GAME_IPX && Session.Type != GAME_INTERNET) {
+	if (!Session.Is_Network_Game()) {
 		return(0);
 	}
 
@@ -399,6 +397,8 @@ int SessionClass::Create_Connections(void)
 		}
 	}
 
+	Reset_Network_Timing(Frame >= 0 ? static_cast<unsigned int>(Frame) : 0u);
+
 	DebugString("Leaving Create_Connections\n");
 
 	return(1);
@@ -429,12 +429,54 @@ bool SessionClass::Am_I_Master(void)
 
 
 /// <summary>
-/// Returns the house that decides for the match: the announced host while it still holds a
-/// seat, else the lowest seated house. The timing events, the out-of-sync dialog and an
-/// in-game load all answer to this one master, and every machine names the same one.
+/// Returns the speed this machine last ordered while that speed order still waits to execute,
+/// or the speed the game runs at when no such order waits.
+/// </summary>
+int SessionClass::Pending_Game_Speed(void) const
+{
+	int speed = Options.GameSpeed;
+	if (PlayerPtr != NULL) {
+		for (EventClass const & event : DoList) {
+			if (!event.IsExecuted && event.Type == EventClass::GAMESPEED && event.ID == PlayerPtr->HeapID) {
+				speed = event.Data.General.Value;
+			}
+		}
+	}
+	for (EventClass const & event : OutList) {
+		if (event.Type == EventClass::GAMESPEED) {
+			speed = event.Data.General.Value;
+		}
+	}
+	return(speed);
+}
+
+
+/// <summary>
+/// Returns the house that decides for the match: the timing authority while it still holds a
+/// seat under the adaptive protocol, otherwise the announced host, otherwise the lowest
+/// seated house. The timing events, the out-of-sync dialog and an in-game load all answer to
+/// this one master, and every machine names the same one.
 /// </summary>
 int SessionClass::Master_Player_ID(void) const
 {
+	if (CommProtocol == COMM_PROTOCOL_MULTI_E_COMP && NetworkTimingPolicyOwner >= 0) {
+		for (int index = 0; index < Houses.Count(); index++) {
+			HouseClass const * house = Houses[index];
+			if (house != NULL && house->HeapID == NetworkTimingPolicyOwner && house->IsHuman
+				&& Is_Network_Timing_Player_Active(house->HeapID)) {
+				return(house->HeapID);
+			}
+		}
+
+		for (int index = 0; index < Houses.Count(); index++) {
+			HouseClass const * house = Houses[index];
+			if (house != NULL && house->IsHuman && Is_Network_Timing_Player_Active(house->HeapID)) {
+				return(house->HeapID);
+			}
+		}
+		return(-1);
+	}
+
 	int lowest = -1;
 	for (int index = 0; index < Players.Count(); index++) {
 		if (Players[index] == NULL) {
@@ -482,6 +524,253 @@ void SessionClass::Adopt_Master(int house, char const * name)
 }
 
 
+bool SessionClass::Is_Network_Timing_Player_Active(int id) const
+{
+	return(id >= 0 && id < static_cast<int>(NetTiming::MAX_TIMING_PLAYERS) && NetworkTimingReports.Is_Player_Active(id));
+}
+
+
+/// <summary>Starts a fresh adaptive-timing census from the synchronized initial roster.</summary>
+void SessionClass::Reset_Network_Timing(unsigned int frame)
+{
+	if (CommProtocol == COMM_PROTOCOL_MULTI_E_COMP) {
+		NetTiming::TimingSettings const initial = NetTiming::Settings_For_Rung(NetTiming::INITIAL_TIMING_RUNG);
+		FrameSendRate = initial.FrameSendRate;
+		MaxAhead = initial.MaxAhead;
+		MaxMaxAhead = MaxAhead;
+	}
+	NetworkTimingReports.Reset();
+	WaitedOn.Reset();
+	NetworkTimingPolicy.Reset(frame);
+	PendingNetworkTiming.reset();
+	NetworkTimingPolicyOwner = -1;
+
+	for (int i = 0; i < Players.Count(); i++) {
+		int const id = Players[i] != NULL ? Players[i]->Player.ID : -1;
+		if (id >= 0 && id < static_cast<int>(NetTiming::MAX_TIMING_PLAYERS)) {
+			NetworkTimingReports.Set_Player_Active(id, true, frame);
+		}
+	}
+	Prepare_Network_Timing_Master(Master_Player_ID(), frame);
+}
+
+
+/// <summary>Validates and records a seated player's synchronized timing report.</summary>
+bool SessionClass::Record_Network_Report(int id, unsigned int process_milliseconds, unsigned int round_trip_milliseconds, unsigned int stall_milliseconds,
+	unsigned int frame)
+{
+	std::optional<NetTiming::Milliseconds> round_trip;
+	if (round_trip_milliseconds != EventClass::NETWORK_RTT_UNAVAILABLE) {
+		round_trip = round_trip_milliseconds;
+	}
+	if (!NetworkTimingReports.Record_Report(id, process_milliseconds, round_trip, frame, stall_milliseconds)) {
+		return(false);
+	}
+
+	for (int i = 0; i < Players.Count(); i++) {
+		if (Players[i] != NULL && Players[i]->Player.ID == id) {
+			Players[i]->Player.ProcessTime = process_milliseconds;
+			break;
+		}
+	}
+	return(true);
+}
+
+
+/// <summary>Removes a departed player and re-picks the timing authority.</summary>
+void SessionClass::Remove_Network_Timing_Player(int id, unsigned int frame)
+{
+	if (Is_Network_Timing_Player_Active(id)) {
+		NetworkTimingReports.Set_Player_Active(id, false, frame);
+		Prepare_Network_Timing_Master(Master_Player_ID(), frame);
+	}
+}
+
+
+/// <summary>
+/// Records that the reporter has lost its connection to the departed player, then removes every
+/// player whose departure more than half of the other remaining players have reported. A removed
+/// player is defeated, or handed to the computer when the match allows it.
+/// </summary>
+void SessionClass::Report_Departure(HouseClass const * reporter, HouseClass * departed, int frame)
+{
+	DepartureReports[House_Slot(departed)].Set(reporter);
+
+	bool removed = true;
+	while (removed) {
+		removed = false;
+		for (int i = 0; i < Houses.Count(); i++) {
+			HouseClass * target = Houses[i];
+			if (target == NULL || RemovedPlayers[target] || !DepartureReports[House_Slot(target)].Any()) {
+				continue;
+			}
+
+			HouseSet reporters;
+			for (int j = 0; j < Houses.Count(); j++) {
+				HouseClass const * house = Houses[j];
+				if (house != NULL && house != target && house->Is_Human_Player() && !RemovedPlayers[house]) {
+					reporters.Set(house);
+				}
+			}
+
+			int const reports = (DepartureReports[House_Slot(target)] & reporters).Count();
+			if (2 * reports <= reporters.Count()) {
+				continue;
+			}
+
+			DebugString("Removing player %d at frame %d\n", target->HeapID, ::Frame);
+			RemovedPlayers.Set(target);
+			DepartureReports[House_Slot(target)].Clear();
+			SaveManager.Disable_Multiplayer_Saving();
+			Remove_Network_Timing_Player(target->HeapID, frame >= 0 ? static_cast<unsigned int>(frame) : 0u);
+			if (!target->IsObserver) {
+				if ((Type == GAME_INTERNET && WestwoodOnline_Tournament) || !Options.AITakeover) {
+					target->Flag_To_Die();
+				} else {
+					target->AI_Takeover();
+				}
+			}
+			removed = true;
+		}
+	}
+}
+
+
+// Call once before each match starts.
+void SessionClass::Reset_Departures(void)
+{
+	DepartureReports.fill(HouseSet());
+	RemovedPlayers.Clear();
+}
+
+
+NetTiming::TimingCensus SessionClass::Network_Timing_Census(unsigned int frame)
+{
+	return(NetworkTimingReports.Inspect(frame));
+}
+
+
+NetTiming::TimingEvaluation SessionClass::Evaluate_Network_Timing(NetTiming::TimingCensus const & census, unsigned int target_fps, unsigned int frame)
+{
+	return(NetworkTimingPolicy.Evaluate(census, target_fps, frame));
+}
+
+
+/// <summary>Returns the synchronized target behind any active transition.</summary>
+NetTiming::TimingSettings SessionClass::Network_Timing_Target(void) const
+{
+	return(PendingNetworkTiming ? PendingNetworkTiming->Timing.Plan.Settings : NetTiming::TimingSettings{FrameSendRate, MaxAhead});
+}
+
+
+/// <summary>Rebases adaptive policy state when deterministic timing authority changes.</summary>
+void SessionClass::Prepare_Network_Timing_Master(int master_id, unsigned int frame)
+{
+	if (master_id == NetworkTimingPolicyOwner) {
+		return;
+	}
+	if (NetworkTimingPolicyOwner >= 0 && master_id >= 0) {
+		NetworkTimingPolicy.Reset_From(Network_Timing_Target(), frame);
+	}
+	NetworkTimingPolicyOwner = master_id;
+}
+
+
+/// <summary>Reconciles a legacy response-time update with adaptive state.</summary>
+void SessionClass::Apply_Network_Response_Time(unsigned int max_ahead, unsigned int event_frame)
+{
+	PendingNetworkTiming.reset();
+	MaxAhead = max_ahead;
+	MaxMaxAhead = std::max(MaxMaxAhead, static_cast<int>(MaxAhead));
+	if (CommProtocol == COMM_PROTOCOL_MULTI_E_COMP) {
+		NetworkTimingPolicy.Reset_From({FrameSendRate, MaxAhead}, event_frame);
+	}
+}
+
+
+/// <summary>Applies a timing increase and stages a decrease until the old horizon drains.</summary>
+NetTiming::ScheduleResult SessionClass::Schedule_Network_Timing(NetTiming::TimingSettings settings, unsigned int desired_frame_rate, unsigned int event_frame)
+{
+	if (desired_frame_rate == 0 || desired_frame_rate > 60 || !NetTiming::Timing_Settings_Are_Valid(settings)) {
+		return(NetTiming::ScheduleResult::Rejected);
+	}
+
+	NetTiming::TimingSettings const current{FrameSendRate, MaxAhead};
+	if (!NetTiming::Timing_Transition_Source_Is_Valid(current)) {
+		return(NetTiming::ScheduleResult::Rejected);
+	}
+
+	if (PendingNetworkTiming && settings == PendingNetworkTiming->Timing.Plan.Settings) {
+		PendingNetworkTiming->DesiredFrameRate = desired_frame_rate;
+		if (PendingNetworkTiming->Timing.Activated) {
+			DesiredFrameRate = desired_frame_rate;
+		}
+		return(NetTiming::ScheduleResult::Staged);
+	}
+
+	std::optional<NetTiming::StagedTimingUpdate> const staged = NetTiming::Stage_Timing_Update(current, settings, event_frame);
+	if (!staged) {
+		return(NetTiming::ScheduleResult::Rejected);
+	}
+	if (staged->Deferred) {
+		NetworkTimingTransition transition;
+		transition.Timing.Plan = *staged;
+		transition.DesiredFrameRate = desired_frame_rate;
+		if (staged->ActivationFrame == event_frame) {
+			std::optional<std::uint32_t> const first_send_boundary = NetTiming::Next_Send_Boundary(event_frame, settings.FrameSendRate);
+			if (!first_send_boundary) {
+				return(NetTiming::ScheduleResult::Rejected);
+			}
+			transition.Timing.Activated = true;
+			transition.Timing.LastStepFrame = *first_send_boundary;
+			DesiredFrameRate = desired_frame_rate;
+			FrameSendRate = settings.FrameSendRate;
+			MaxAhead = staged->InitialMaxAhead;
+			MaxMaxAhead = std::max(MaxMaxAhead, static_cast<int>(MaxAhead));
+			PendingNetworkTiming = transition;
+			return(NetTiming::ScheduleResult::Applied);
+		}
+		PendingNetworkTiming = transition;
+		return(NetTiming::ScheduleResult::Staged);
+	}
+
+	PendingNetworkTiming.reset();
+	DesiredFrameRate = desired_frame_rate;
+	FrameSendRate = settings.FrameSendRate;
+	MaxAhead = settings.MaxAhead;
+	MaxMaxAhead = std::max(MaxMaxAhead, static_cast<int>(MaxAhead));
+	return(NetTiming::ScheduleResult::Applied);
+}
+
+
+/// <summary>Advances a deterministic drain/catch-up timing transition.</summary>
+bool SessionClass::Advance_Network_Timing(unsigned int frame)
+{
+	if (!PendingNetworkTiming) {
+		return(false);
+	}
+
+	NetworkTimingTransition & transition = *PendingNetworkTiming;
+	bool const was_activated = transition.Timing.Activated;
+	std::optional<NetTiming::TimingTransitionAdvance> const advance = NetTiming::Advance_Timing_Transition(
+		transition.Timing, {FrameSendRate, MaxAhead}, frame);
+	if (!advance || !advance->Changed) {
+		return(false);
+	}
+
+	if (!was_activated && transition.Timing.Activated) {
+		DesiredFrameRate = transition.DesiredFrameRate;
+	}
+	FrameSendRate = advance->Settings.FrameSendRate;
+	MaxAhead = advance->Settings.MaxAhead;
+	MaxMaxAhead = std::max(MaxMaxAhead, static_cast<int>(MaxAhead));
+	if (advance->Complete) {
+		PendingNetworkTiming.reset();
+	}
+	return(true);
+}
+
+
 /***************************************************************************
  * SessionClass::Read_MultiPlayer_Settings -- reads settings INI           *
  *                                                                         *
@@ -499,8 +788,6 @@ void SessionClass::Adopt_Master(int house, char const * name)
  *=========================================================================*/
 void SessionClass::Read_MultiPlayer_Settings(void)
 {
-	char buf[128];          // buffer for parsing INI entry
-
 	Rule->Do_HouseTypes(*RuleINI);
 
 	// Get the player's last-used Handle
@@ -518,46 +805,6 @@ void SessionClass::Read_MultiPlayer_Settings(void)
 	}
 
 	TrapCheckHeap = ConfigINI.Get_Int("MultiPlayer", "CheckHeap", 0);
-
-	// Read special recording playback values, to help find sync bugs
-	if (Session.Play) {
-		TrapFrame = ConfigINI.Get_Int("SyncBug", "Frame", 0x7fffffff);
-
-		ConfigINI.Get_String("SyncBug", "Type", "NONE", buf, 80);
-
-		if (!stricmp(buf,"AIRCRAFT"))
-			TrapObjType = RTTI_AIRCRAFT;
-		else if (!stricmp(buf,"ANIM"))
-			TrapObjType = RTTI_ANIM;
-		else if (!stricmp(buf,"BUILDING"))
-			TrapObjType = RTTI_BUILDING;
-		else if (!stricmp(buf,"BULLET"))
-			TrapObjType = RTTI_BULLET;
-		else if (!stricmp(buf,"INFANTRY"))
-			TrapObjType = RTTI_INFANTRY;
-		else if (!stricmp(buf,"UNIT"))
-			TrapObjType = RTTI_UNIT;
-		else {
-			TrapObjType = RTTI_NONE;
-		}
-
-		ConfigINI.Get_String("SyncBug", "Coord", "0", buf, 80);
-		int x;
-		int y;
-		int z;
-		sscanf(buf,"%d,%d,%d", &x, &y, &z);
-		int target = ConfigINI.Get_Int("SyncBug", "Target", -1);
-		TrapTarget.Decode(target);
-
-		ConfigINI.Get_String("SyncBug", "Cell", "0,0", buf, 80);
-		sscanf(buf, "%d,%d", &x, &y);
-		Cell cell(x, y);
-		if (cell != CELL_NONE) {
-			TrapCell = &(Map[cell]);
-		}
-
-		TrapPrintCRC = ConfigINI.Get_Int("SyncBug", "PrintCRC", 0x7fffffff);
-	}
 }
 
 
@@ -608,6 +855,7 @@ bool SessionClass::Log_To_File(FILE *out)
 	fprintf(out,"Options.AutoDeployMCV = %d\n", Options.AutoDeployMCV);
 	fprintf(out,"Options.AttackNeutralUnits = %d\n", Options.AttackNeutralUnits);
 	fprintf(out,"Options.ScrapMetal = %d\n", Options.ScrapMetal);
+	fprintf(out,"Options.SharedControl = %d\n", Options.SharedControl);
 	fprintf(out,"ObiWan = %d\n", ObiWan);
 	fprintf(out,"AIOnly = %d\n", AIOnly);
 
@@ -640,7 +888,7 @@ bool SessionClass::Log_To_File(FILE *out)
  *=========================================================================*/
 void SessionClass::Write_MultiPlayer_Settings(void)
 {
-	CDFileClass file(CONFIG_FILE_NAME);
+	CDFileClass file(DeploymentConfig.SettingsFile.c_str());
 	{
 		// Save the player's last-used Handle & Color
 		ConfigINI.Put_Int("MultiPlayer", "Color", (int)PrefColor);
@@ -672,7 +920,6 @@ void SessionClass::Read_Scenario_Descriptions(void)
 {
 	INIClass ini;
 	char name_buffer[64];
-	const char * list_source = "none";
 
 	// Clear the scenario description lists
 	for (int index = 0; index < Scenarios.Count(); index++) {
@@ -686,7 +933,6 @@ void SessionClass::Read_Scenario_Descriptions(void)
 	CCFileClass file("MISSIONS.PKT");
 	if (file.Is_Available()) {
 		ini.Load(file);
-		list_source = "MISSIONS.PKT file";
 		int count = ini.Entry_Count("MultiMaps");
 //DebugString( "Found %i missions in Missions.pkt\n", count );
 		for (int index = 0; index < count; index++) {
@@ -761,53 +1007,6 @@ void SessionClass::Read_Scenario_Descriptions(void)
 		Scenarios.Add(new MultiMission(file_name.c_str(), name_buffer, digest_buffer,ini.Get_Bool("Basic", "Official", false)));
 	}
 
-	/*
-	**	Some data sets -- Tiberian Sun 2.03 in particular -- pack the multiplayer scenario
-	**	index that the engine expects as "MISSIONS.PKT" inside a mixfile under a different
-	**	member name (it lives in EXPAND01.MIX), so the name-based lookups above find nothing.
-	**	Recover it by scanning the cached mixfiles for the "[MultiMaps]" marker and build the
-	**	scenario list from whatever the index describes.
-	*/
-	if (Scenarios.Count() == 0) {
-		int idxsize = 0;
-		char * idx = MixFileClass::Find_Member_Containing("[MultiMaps]", (int)strlen("[MultiMaps]"), &idxsize);
-		if (idx != NULL) {
-			BufferStraw straw(idx, idxsize);
-			ini.Clear();
-			if (ini.Load(straw, false)) {
-				list_source = "mix scan";
-				int count = ini.Entry_Count("MultiMaps");
-				for (int index = 0; index < count; index++) {
-					if (ini.Get_String("MultiMaps", ini.Get_Entry("MultiMaps", index), "", name_buffer, sizeof(name_buffer))) {
-						Scenarios.Add(new MultiMission(ini, name_buffer));
-					}
-				}
-			}
-			delete[] idx;
-		}
-	}
-
-	DebugString("Read_Scenario_Descriptions: %d scenarios available.\n", Scenarios.Count());
-
-	/*
-	 * Ground-truth dump for the lobby map-name debugging: when OPENTS_DUMP_SCENARIOS
-	 * is set, write which index source was used and what each scenario resolved its
-	 * name to, so the value the lobby shows can be checked without a display.
-	 */
-	if (getenv("OPENTS_DUMP_SCENARIOS") != NULL) {
-		FILE * dump = fopen("/tmp/opents_scenarios.log", "w");
-		if (dump != NULL) {
-			fprintf(dump, "source=%s scenarios=%d\n", list_source, Scenarios.Count());
-			int limit = Scenarios.Count() < 14 ? Scenarios.Count() : 14;
-			for (int i = 0; i < limit; i++) {
-				fprintf(dump, "[%d] file='%s' desc='%s'\n", i,
-				        Session.Scenarios[i]->Get_Filename(),
-				        Session.Scenarios[i]->Description());
-			}
-			fclose(dump);
-		}
-	}
-
 	Options.ScenarioIndex = 0;
 }
 
@@ -841,185 +1040,111 @@ void SessionClass::Free_Scenario_Descriptions(void)
 }	/* end of Free_Scenario_Descriptions */
 
 
-/***************************************************************************
- * SessionClass::Trap_Object -- searches for an object, for debugging      *
- *                                                                         *
- * INPUT:                                                                  *
- *      none.                                                              *
- *                                                                         *
- * OUTPUT:                                                                 *
- *      none.                                                              *
- *                                                                         *
- * WARNINGS:                                                               *
- *      none.                                                              *
- *                                                                         *
- * HISTORY:                                                                *
- *   06/02/1995 BRR : Created.                                             *
- *=========================================================================*/
-void SessionClass::Trap_Object(void)
+// The eight menu colors' positions in the rules' [Colors] list.
+static int const ColorChoiceEntries[MAX_MPLAYER_COLORS] = { 1, 10, 23, 36, 13, 27, 19, 16 };
+
+
+/// <summary>
+/// Returns the number of values a player color can take: the entries in the rules' [Colors]
+/// list for a game a launch file described, and the eight menu colors otherwise.
+/// </summary>
+int SessionClass::Color_Count(void) const
 {
-#ifdef TRAP_OBJECTS
-	int i;
-
-	//------------------------------------------------------------------------
-	// Initialize
-	//------------------------------------------------------------------------
-	TrapObject.Ptr.All = NULL;
-
-	//------------------------------------------------------------------------
-	// Search for the object based upon its type, then its coordinate or
-	// 'this' pointer value.
-	//------------------------------------------------------------------------
-	switch (TrapObjType) {
-		case RTTI_AIRCRAFT:
-			for (i = 0; i < Aircraft.Count(); i++) {
-				if (Aircraft[i]->Coord == TrapCoord ||
-					Aircraft[i]->As_Target()==TrapTarget) {
-					TrapObject.Ptr.Aircraft = Aircraft[i];
-					break;
-				}
-			}
-			break;
-
-		case RTTI_ANIM:
-			for (i = 0; i < Anims.Count(); i++) {
-				if (Anims[i]->Coord == TrapCoord ||
-					Anims[i]->As_Target()==TrapTarget) {
-					TrapObject.Ptr.Anim = Anims[i];
-					break;
-				}
-			}
-			break;
-
-		case RTTI_BUILDING:
-			for (i = 0; i < Buildings.Count(); i++) {
-				if (Buildings[i]->Coord == TrapCoord ||
-					Buildings[i]->As_Target()==TrapTarget) {
-					TrapObject.Ptr.Building = Buildings[i];
-					break;
-				}
-			}
-			break;
-
-		case RTTI_BULLET:
-			for (i = 0; i < Bullets.Count(); i++) {
-				if (Bullets[i]->Coord == TrapCoord ||
-					Bullets[i]->As_Target()==TrapTarget) {
-					TrapObject.Ptr.Bullet = Bullets[i];
-					break;
-				}
-			}
-			break;
-
-		case RTTI_INFANTRY:
-			for (i = 0; i < Infantry.Count(); i++) {
-				if (Infantry[i]->Coord == TrapCoord ||
-					Infantry[i]->As_Target()==TrapTarget) {
-					TrapObject.Ptr.Infantry = Infantry[i];
-					break;
-				}
-			}
-			break;
-
-		case RTTI_UNIT:
-			for (i = 0; i < Units.Count(); i++) {
-				if (Units[i]->Coord == TrapCoord ||
-					Units[i]->As_Target()==TrapTarget) {
-					TrapObject.Ptr.Unit = Units[i];
-					break;
-				}
-			}
-			break;
-
-		//.....................................................................
-		// Last-ditch find-the-object-right-now-darnit loop
-		//.....................................................................
-		case RTTI_NONE:
-			for (i = 0; i < Aircraft.Count(); i++) {
-				if (Aircraft.Raw_Ptr(i)->Coord == TrapCoord ||
-					Aircraft.Raw_Ptr(i)->As_Target()==TrapTarget) {
-					TrapObject.Ptr.Aircraft = Aircraft.Raw_Ptr(i);
-					TrapObjType = RTTI_AIRCRAFT;
-					return;
-				}
-			}
-			for (i = 0; i < Anims.Count(); i++) {
-				if (Anims.Raw_Ptr(i)->Coord == TrapCoord ||
-					Anims.Raw_Ptr(i)->As_Target()==TrapTarget) {
-					TrapObject.Ptr.Anim = Anims.Raw_Ptr(i);
-					TrapObjType = RTTI_ANIM;
-					return;
-				}
-			}
-			for (i = 0; i < Buildings.Count(); i++) {
-				if (Buildings.Raw_Ptr(i)->Coord == TrapCoord ||
-					Buildings.Raw_Ptr(i)->As_Target()==TrapTarget) {
-					TrapObject.Ptr.Building = Buildings.Raw_Ptr(i);
-					TrapObjType = RTTI_BUILDING;
-					return;
-				}
-			}
-			for (i = 0; i < Bullets.Count(); i++) {
-				if (Bullets.Raw_Ptr(i)->Coord == TrapCoord ||
-					Bullets.Raw_Ptr(i)->As_Target()==TrapTarget) {
-					TrapObject.Ptr.Bullet = Bullets.Raw_Ptr(i);
-					TrapObjType = RTTI_BULLET;
-					return;
-				}
-			}
-			for (i = 0; i < Infantry.Count(); i++) {
-				if (Infantry.Raw_Ptr(i)->Coord == TrapCoord ||
-					Infantry.Raw_Ptr(i)->As_Target()==TrapTarget) {
-					TrapObject.Ptr.Infantry = Infantry.Raw_Ptr(i);
-					TrapObjType = RTTI_INFANTRY;
-					return;
-				}
-			}
-			for (i = 0; i < Units.Count(); i++) {
-				if (Units.Raw_Ptr(i)->Coord == TrapCoord ||
-					Units.Raw_Ptr(i)->As_Target()==TrapTarget) {
-					TrapObject.Ptr.Unit = Units.Raw_Ptr(i);
-					TrapObjType = RTTI_UNIT;
-					return;
-				}
-			}
-
-		default:
-			break;
+	if (Launch::Is_Active()) {
+		return(ColorSchemes.Count() / 2);
 	}
-#endif
+	return(MAX_MPLAYER_COLORS);
 }
 
 
 /// <summary>
-/// Converts a multiplayer color choice into a color scheme.
-/// This routine turns the color a player picked in the lobby into the scheme their units
-/// are actually drawn with. A choice that is not one of the multiplayer colors is passed
-/// back untouched.
+/// Returns the menu color choice as a player color of this game, for a player nobody
+/// chose a color for.
 /// </summary>
-/// <param name="id">The multiplayer color the player has chosen.</param>
-/// <returns>Returns with the color scheme to draw that player with.</returns>
-int SessionClass::Color_Index_To_Scheme(int id)
+/// <param name="choice">One of the eight menu colors, 0 through 7.</param>
+int SessionClass::Color_Choice(int choice) const
 {
-	/*
-	 * The list holds each scheme twice, and the odd entry of each pair is the lighting-aware
-	 * one, so the index is doubled and stepped one past the plain copy.
-	 */
-	static char _table[] = {
-		(2 *  1) + 1,
-		(2 * 10) + 1,
-		(2 * 23) + 1,
-		(2 * 36) + 1,
-		(2 * 13) + 1,
-		(2 * 27) + 1,
-		(2 * 19) + 1,
-		(2 * 16) + 1,
-	};
+	if (Launch::Is_Active()) {
+		return(ColorChoiceEntries[choice]);
+	}
+	return(choice);
+}
 
-	if (id < sizeof(_table)) {
-		return(_table[id]);
+
+/// <summary>
+/// Returns the color scheme a player color draws with. A launch file names a color by its
+/// position in the rules' [Colors] list. The menus number their eight colors 0 through 7, and
+/// any other value is returned unchanged.
+/// </summary>
+/// <param name="id">The player color.</param>
+int SessionClass::Color_Index_To_Scheme(int id) const
+{
+	// The rules build each [Colors] entry twice, and the second copy is the lighting-aware one.
+	if (Launch::Is_Active()) {
+		return((2 * id) + 1);
+	}
+
+	if (id >= 0 && id < MAX_MPLAYER_COLORS) {
+		return((2 * ColorChoiceEntries[id]) + 1);
 	}
 	return(id);
+}
+
+
+/// <summary>
+/// The name shown for a player: its own, or "Player N" in a quick match, the same on every machine.
+/// </summary>
+/// <param name="house">The player's house, by its position in the heap.</param>
+std::string SessionClass::Shown_Name(int house, char const * name) const
+{
+	if (!QuickMatch) {
+		return(name != NULL ? name : "");
+	}
+
+	char shown[MPLAYER_NAME_MAX];
+	std::snprintf(shown, sizeof(shown), Fetch_String(TXT_PLAYER_NUMBER), house + 1);
+	return(shown);
+}
+
+
+std::string SessionClass::Shown_Name(HouseClass const * house) const
+{
+	return(Shown_Name(house->HeapID, house->IniName));
+}
+
+
+/// <summary>
+/// Returns the human players in the order their houses are created, which is the same on every
+/// machine. A launch or a capture with listed seats numbers its players, and that number is the
+/// order; a game set up from the menu orders them by color, lowest first.
+/// </summary>
+std::vector<NodeNameType *> SessionClass::Humans_In_House_Order(void) const
+{
+	std::vector<NodeNameType *> humans;
+	int const local = LocalPlayer;
+	for (int seat = 0; seat < Players.Count(); seat++) {
+		int const index = (local == -1) ? seat : (seat == local ? 0 : (seat < local ? seat + 1 : seat));
+		humans.push_back(Players[index]);
+	}
+
+	if (local == -1) {
+		std::stable_sort(humans.begin(), humans.end(), [](NodeNameType const * a, NodeNameType const * b) {
+			return(a->Player.Color < b->Player.Color);
+		});
+	}
+	return(humans);
+}
+
+
+/// <summary>
+/// The name shown for a seat before the houses exist, matching its house's later name.
+/// </summary>
+std::string SessionClass::Shown_Seat_Name(NodeNameType const * node) const
+{
+	// Assign_Houses creates the human houses first, in this order.
+	std::vector<NodeNameType *> const humans = Humans_In_House_Order();
+	int const house = int(std::find(humans.begin(), humans.end(), node) - humans.begin());
+	return(Shown_Name(house, node->Name));
 }
 
 
@@ -1101,28 +1226,7 @@ MultiMission::MultiMission(INIClass const & ini, char const * name)
 		strcpy(Filename, name);
 		strcat(Filename, ".MAP");
 
-		// The name comes straight from the mission index (MISSIONS.PKT carries a
-		// per-map Description= for every standard map). Do NOT open the map file
-		// here: this constructor runs for every map whenever the scenario list is
-		// built, the map data lives inside large mix archives, and loading each
-		// file just for its [Basic] Name stalled the client for many seconds
-		// (join delay and "Packet received too late!" sync warnings in game).
 		ini.Get_String(name, "Description", "", ScenarioDescription, sizeof(ScenarioDescription));
-
-		// Cheap, no-I/O fallback for any index that lacks descriptions: the mission
-		// key itself (e.g. "COASTAL"), so the lobby label is never left blank.
-		if (ScenarioDescription[0] == '\0') {
-			size_t blen = strlen(name);
-			if (blen > 4 && (stricmp(name + blen - 4, ".MAP") == 0 ||
-			                   stricmp(name + blen - 4, ".MPR") == 0)) {
-				strncpy(ScenarioDescription, name, blen - 4);
-				ScenarioDescription[blen - 4] = '\0';
-			} else {
-				strncpy(ScenarioDescription, name, sizeof(ScenarioDescription) - 1);
-				ScenarioDescription[sizeof(ScenarioDescription) - 1] = '\0';
-			}
-		}
-
 		MinPlayers = ini.Get_Int(name, "MinPlayers", MinPlayers);
 		MaxPlayers = ini.Get_Int(name, "MaxPlayers", MaxPlayers);
 
@@ -1295,7 +1399,7 @@ void SessionClass::Update_Progress(int percent)
 				Call_Back();
 
 				while (Ipx.Global_Num_Send() > 5 && timer > 0) {
-					Sleep(20);
+					std::this_thread::sleep_for(std::chrono::milliseconds(20));
 					Windows_Message_Handler();
 					Call_Back();
 				}
@@ -1402,15 +1506,11 @@ void SessionClass::Init_Fixed_Alliances(void)
 /// Saves the game options to a save game.
 /// </summary>
 /// <returns>bool; Were the options written successfully?</returns>
-bool GameOptionsType::Save(IStream * stream)
+bool GameOptionsType::Save(SaveStreamClass & stream)
 {
-	if (stream == NULL) {
-		return(false);
-	}
 
-	SaveStreamClass savestream(stream, SaveStreamClass::MODE_SAVE);
-	Serialize(savestream);
-	return(SUCCEEDED(savestream.Result()));
+	Serialize(stream);
+	return(!stream.Was_Error());
 }
 
 
@@ -1420,17 +1520,13 @@ bool GameOptionsType::Save(IStream * stream)
 /// scenario with it.
 /// </summary>
 /// <returns>bool; Were the options read back successfully?</returns>
-bool GameOptionsType::Load(IStream * stream)
+bool GameOptionsType::Load(SaveStreamClass & stream)
 {
-	if (stream == NULL) {
-		return(false);
-	}
 
-	SaveStreamClass savestream(stream, SaveStreamClass::MODE_LOAD);
-	savestream.Set_Context("GameOptionsType");
-	Serialize(savestream);
+	stream.Set_Context("GameOptionsType");
+	Serialize(stream);
 	ScenarioIndex = -1;
-	return(SUCCEEDED(savestream.Result()));
+	return(!stream.Was_Error());
 }
 
 
@@ -1463,6 +1559,8 @@ void GameOptionsType::Serialize(SaveStreamClass & stream)
 	stream.Serialize(AutoDeployMCV);
 	stream.Serialize(AttackNeutralUnits);
 	stream.Serialize(ScrapMetal);
+	stream.Serialize(SharedControl);
+	stream.Serialize(PlayMovies);
 	stream.Serialize(ScenarioDescription);
 }
 

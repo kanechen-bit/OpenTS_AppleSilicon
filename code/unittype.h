@@ -75,6 +75,19 @@ class UnitTypeClass : public TechnoTypeClass
 		 */
 		bool IsToVeinHarvest;
 
+		// Naval=: a naval vehicle is built at a naval factory unless ProductionCategory= says otherwise.
+		bool IsNaval;
+
+		// Sinks=, empty when the INI omits it so that Sinks_When_Destroyed falls back to the naval rule.
+		std::optional<bool> Sinks;
+
+		// Icebreaker=: the vehicle breaks the ice ahead of it at every cell it reaches, whatever its weight.
+		bool IsIcebreaker;
+
+		// SinkingSound= and VoiceSinking= play once as the vehicle starts to sink.
+		VocType SinkingSound;
+		VocType VoiceSinking;
+
 		/*
 		**	If this unit has a firing animation, this flag is true. Infantry and some special
 		**	vehicles are the ones with firing animations.
@@ -188,7 +201,7 @@ class UnitTypeClass : public TechnoTypeClass
 		/*
 		 * If this vehicle is the core defender, then this flag will be true. It is treated
 		 * as a building where its selection box and health bar are concerned, it stands
-		 * taller than an ordinary vehicle, and an EM pulse cannot paralyze it.
+		 * taller than an ordinary vehicle, and it is the default answer to IsImmuneToEMP.
 		 */
 		bool IsCoreDefender;
 
@@ -313,7 +326,7 @@ class UnitTypeClass : public TechnoTypeClass
 		UnitTypeClass(char const * ininame = NULL);
 		virtual ~UnitTypeClass() override;
 
-		virtual HRESULT STDMETHODCALLTYPE GetClassID(CLSID * retval) override;
+		virtual ClassID Class_ID(void) const override;
 
 		virtual void Serialize(SaveStreamClass & stream) override;
 		virtual void Post_Load(void) override;
@@ -334,6 +347,9 @@ class UnitTypeClass : public TechnoTypeClass
 		virtual bool Create_And_Place(Cell const & cell, HouseClass * house = NULL) const override;
 		virtual ObjectClass * Create_One_Of(HouseClass * house) const override;
 		virtual int Repair_Step(void) const override;
+		virtual bool Is_Immune_To_EMP(void) const override;
+		bool Sinks_When_Destroyed(void) const;
+		bool Can_Swim(void) const;
 
 		TPoint2D<int> Turret_Adjust(Dir256 dir, TPoint2D<int> const & xy) const;
 

@@ -13,11 +13,6 @@
 
 #include "diff.hh"
 
-#if defined(OPENTS_EXPERIMENTAL_NONWIN32)
-#include "port/com_stub.h"
-#else
-#include <comdef.h>
-#endif
 
 class SaveStreamClass;
 
@@ -30,8 +25,8 @@ class EnvironmentClass
 		void Store(void);
 		void Restore(void);
 
-		HRESULT Load(IStream * stream);
-		HRESULT Save(IStream * stream);
+		bool Load(SaveStreamClass & stream);
+		bool Save(SaveStreamClass & stream);
 
 		void Serialize(SaveStreamClass & stream);
 

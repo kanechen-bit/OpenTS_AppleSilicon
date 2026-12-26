@@ -18,15 +18,16 @@ targets:
 credit: [ZivDero, AlexB]
 ---
 
-A building of any type listed in `BuildConst` is now a construction yard: it joins its house's
-yard tally, produces only for the country its own record names, and its loss or capture is
-judged like entry 0's. A house whose yard was a later entry owned none by that tally, so a
-computer house built no structures at all, a captured yard left the placement cursor up, and a
-second yard type built for any country at all. A vehicle that deploys into any
-listed yard is likewise an MCV: a computer house sends it to find a site and deploys it, its
-deploy cursor sits where the yard will, and the ion cannon rates it as one. A generated base
-plan starts from the first listed yard the house may own, treats any listed yard as satisfying
-a prerequisite, and no longer reads a missing power plant or a queue of fewer than three
-entries past its end.
+`BuildConst` under `[AI]` in `rules.ini` lists the construction yard types. A structure of any listed type now counts as a construction yard, where only the first entry used to.
+
+A house whose only yard was a later entry used to count as owning no yard. A computer house in that state built no structures, and a player in that state got no low power warning.
+
+A later-entry yard could also build for any country. It is now limited to what its country may own, as a first-entry yard is, unless `MultiMCV=yes` is set.
+
+Losing a construction yard to capture used to cancel the structure the player was placing whenever no first-entry yard remained. It is now canceled only when the player has no listed yard left.
+
+A vehicle whose `DeploysInto` in its `rules.ini` section names any listed yard now counts as an MCV. A computer house sends it to find a site and deploy, and a computer house's ion cannon values it as an MCV when choosing a target. Its deploy cursor now shows no-deploy where the yard cannot be placed; it used to check the wrong cells.
+
+A computer house's generated base plan now starts from a listed yard the house may own. The plan treats a prerequisite that names any listed yard as met, where only the first entry used to count. `BuildPower` under `[AI]` lists the power plants a computer house builds. When the house may own none of them, the plan now leaves out the power plant, where it used to add an empty entry. A starting plan of fewer than three structures is now the whole plan, where the game used to read past its end.
 
 AlexB is credited for the ts-patches bundle that first read this list whole.

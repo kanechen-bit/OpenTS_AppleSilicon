@@ -53,6 +53,7 @@
 #include "waypoint.hh"
 
 #include <cstdlib>
+#include <vector>
 
 #define SCEN_LOCAL_COUNT 50
 #define SCEN_GLOBAL_COUNT 50
@@ -64,6 +65,11 @@ class TechnoTypeClass;
 class AbstractClass;
 class CellClass;
 class ObjectClass;
+
+namespace StateHash
+{
+	struct Checkpoint;
+}
 
 
 /*
@@ -101,12 +107,12 @@ class ScenarioClass {
 		bool Read_INI(CCINIClass const & ini);
 		bool Write_INI(CCINIClass & ini, bool mplayer=false) const;
 
-		void Save(IStream * stream) const;
-		void Load(IStream * stream);
+		void Save(SaveStreamClass & stream) const;
+		void Load(SaveStreamClass & stream);
 
 		void Serialize(SaveStreamClass & stream);
 
-		void Compute_CRC(CRCEngine & crc) const;
+		void Compute_CRC(CRCEngine & crc, std::vector<StateHash::Checkpoint> * checkpoints = nullptr) const;
 
 		bool Is_Campaign_Base_AI(void) const;
 
@@ -211,9 +217,6 @@ class ScenarioClass {
 		 * timer expires, the ice will regrow one step.
 		 */
 		CDTimerClass<FrameTimerClass> IceGrowthTimer;
-
-		/// Unused. Never started or checked -- it only feeds the scenario CRC.
-		CDTimerClass<FrameTimerClass> VeinGrowthTimer;
 
 		/*
 		 * The gradual change of the ambient light level is regulated by this timer. When
@@ -374,6 +377,12 @@ class ScenarioClass {
 		 * structure, then this flag will be true.
 		 */
 		bool IsFreeRadar;
+
+		/*
+		 * Determines whether Free Radar would still apply even during Low Power.
+		 * Requires 'FreeRadar=yes' on the scenario to properly apply.
+		 */
+		bool IsFreeRadarOnLowPower;
 
 		/*
 		 * If trains are supposed to drop wood crates when they explode, then this flag
@@ -596,10 +605,19 @@ class ScenarioClass {
 
 
 void Write_Scenario_INI(char const * root, bool mplayer=false);
-bool Read_Scenario_INI(char const * root, bool fresh=true);
-bool Read_Scenario_INI(CCINIClass const & ini, bool is_mapgen=false);
+
+// Why a scenario read stopped. Scoped because success is zero, which an unscoped result would
+// let a caller test as a bool and read backwards.
+enum class ScenarioState {
+	Ok,
+	NotRead,
+	TerrainDamaged,
+};
+
+ScenarioState Read_Scenario_INI(CCINIClass const & ini, bool is_mapgen=false);
 SideType Side_For_Player(void);
 int Scan_Place_Object(ObjectClass * obj, Cell const & cell, int min_dist = 1, int max_dist = 31);
+void Draw_Player_Choices(void);
 void Assign_Houses(void);
 
 void Post_Load_Game(void);

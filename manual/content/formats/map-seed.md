@@ -15,7 +15,14 @@ source_files:
   - code/scenario.cpp
 ---
 
-The random-map dialog reads and writes one `[RandomMap]` section. Scenario loading recognizes the `.SED` extension, loads the section, and generates a map from its values.
+A map seed file holds the settings of the [random map generator](/systems/map-generation/) and no map data. The game uses these files in two ways:
+
+- The random-map dialog saves its settings as a `.SED` file in the [saved-games folder](/formats/save-games/), and lists and loads the `.SED` files it finds there.
+- Scenario loading treats any file whose name ends in `.SED` as a seed file and generates the map from it, using the file's own `Seed`. When the host accepts a random map in the skirmish setup or a multiplayer lobby, the game saves the settings as `RandMap.Sed` and the match plays that file.
+
+`RandMap.Sed` is found through the ordinary game file search, and the dialog does not list it. Any other `.SED` name is read from the saved-games folder.
+
+A scenario file can carry the same section. With [`RandomMap=yes`](/keys/randommap/) in its `[Basic]` section, its map is generated from its `[RandomMap]` section. That key's page says which seed the map uses and which of the file's other settings still apply.
 
 ```ini title="MyMap.SED"
 [RandomMap]
@@ -26,7 +33,14 @@ NumPlayers=4
 Seed=12345
 ```
 
-[`Width`](/keys/width/) and [`Height`](/keys/height/) are size indices from `0` through `3` rather than cell counts. Each is read as a fraction of the way between a smallest and a largest size — `0`, one third, two thirds, then `1` — and [`NumPlayers`](/keys/numplayers/) decides which pair of figures those two ends are. The table gives both ends for every player count the generator carries figures for; width and height are drawn from identical tables, so the same index written for both yields the same number of cells each way. Neither index means a size on its own, which is what the table is there to settle: `Width=3` is 100 cells for two players and 175 for eight.
+## Map size
+
+[`Width`](/keys/width/#scope-random-map-generation) and [`Height`](/keys/height/#scope-random-map-generation) are size indices from `0` through `3`, not cell counts. [`NumPlayers`](/keys/numplayers/#scope-random-map-generation) selects a row of the table below, which gives the smallest and the largest size for that many players:
+
+- Index `0` gives the smallest size and index `3` the largest.
+- Indices `1` and `2` give the size one third and two thirds of the way from the smallest to the largest, rounded down.
+
+Width and height use the same table, so equal indices give a square map. `Width=3` is 100 cells for two players and 175 for eight.
 
 | `NumPlayers` | Cells at index `0` | Cells at index `3` |
 | --- | --- | --- |
@@ -38,8 +52,10 @@ Seed=12345
 | 7 | 120 | 170 |
 | 8 | 135 | 175 |
 
-An index of `1` or `2` lands one third or two thirds of the way between the two ends and is truncated to a whole number. The figures that come out are written as the playable area, the region `[Map] LocalSize=` declares; the playfield the generator writes around it, `[Map] Size=`, is four cells wider and twelve taller.
+These sizes are the playable area, which the generated map declares in `[Map] LocalSize=`. The playfield, declared in `[Map] Size=`, is four cells wider and twelve cells taller. The example above builds a 92 by 92 playable area on a 96 by 104 playfield.
 
-:::danger[A player count outside two to eight reads past the ends of the tables]
-The player count selects a row by its own value less two, and nothing on the scenario loading path bounds it: the clamping that holds the random-map dialog inside the tables is not run on a `.SED` opened as a scenario. A file carrying `NumPlayers=1` or `NumPlayers=9` reads its two ends from storage past the end of the tables, and the map is then built to whatever dimensions came back.
-:::
+## Missing and out-of-range settings
+
+Before a map is built, a setting the section leaves out takes its default, and a value outside a setting's range is moved to the nearest end of that range. `NumPlayers=9`, for example, builds an eight-player map. This applies whether the file is loaded into the random-map dialog or played as a scenario. Each setting's key page gives its default and range.
+
+The Firestorm expansion also changes some settings at that point. Without Firestorm enabled, the mutated biome becomes temperate, and `TiberiumWildlife`, `VeinholeMonsters`, `UseIonStorms`, `UseTransitions` and `UseBlueTiberium` are turned off. With Firestorm enabled, `UseBlueTiberium` is always turned on.

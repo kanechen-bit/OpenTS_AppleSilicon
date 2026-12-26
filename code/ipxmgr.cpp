@@ -69,10 +69,8 @@
 #include "_surface.h"
 #include "dbgprint.h"
 #include "dialog.h"
-#include "gamedirs.h"
 #include "globals.h"
 #include "house.h"
-#include "netdiag.h"
 #include "queue.h"
 #include "scheme.h"
 #include "session.h"
@@ -81,12 +79,6 @@
 #include "surface.h"
 #include "vector.h"
 #include "wsproto.h"
-
-#include <cctype>
-#include <cstdio>
-#include <cstdlib>
-#include <cstring>
-#include <winsock.h>
 #include "wspudp.h"
 
 #include <algorithm>
@@ -212,96 +204,9 @@ IPXManagerClass::~IPXManagerClass(void)
 /// the players answering are recorded at the address their packets came from.
 /// </summary>
 /// <param name="port">UDP port to play over, or zero to take the default one.</param>
-/// <summary>
-/// Names peers that discovery must also reach by unicast.
-/// Some networks carry unicast UDP but suppress broadcasts (wireless client
-/// isolation, VPNs, guest networks, and firewalls that drop unsolicited
-/// inbound datagrams). Every packet the LAN transport broadcasts is fanned out
-/// to the addresses here as well, so a game can still be found on those
-/// networks. Addresses come from LAN_Peers.txt in the user directory -- one
-/// IPv4 address per line, '#' starts a comment -- and from OPENTS_LAN_PEERS,
-/// a comma- or space-separated list, which is handy for scripted tests.
-/// </summary>
-static void Add_Configured_LAN_Peers(IPXManagerClass & ipx, unsigned short port)
-{
-	int added = 0;
-
-	auto add_one = [&](char const * text) {
-		while (*text != '\0' && std::isspace(static_cast<unsigned char>(*text))) text++;
-		if (*text == '\0' || *text == '#') return;
-
-		char ip[64];
-		size_t n = 0;
-		while (*text != '\0' && n + 1 < sizeof(ip)
-			&& !std::isspace(static_cast<unsigned char>(*text)) && *text != ',') {
-			ip[n++] = *text++;
-		}
-		ip[n] = '\0';
-
-		unsigned long const address = inet_addr(ip);
-		if (address == INADDR_NONE || address == 0) return;
-
-		// The transport keeps IP and port in network byte order.
-		IPXAddressClass const peer(static_cast<uint32_t>(address), htons(port));
-		ipx.Add_Peer(peer);
-		added++;
-
-		DebugString("LAN peer added: %s:%u\n", ip, static_cast<unsigned>(port));
-		{ FILE *lf = fopen("/tmp/opents_lan.log", "a");
-		  if (lf) { fprintf(lf, "[LAN] peer added: %s:%u\n", ip, static_cast<unsigned>(port)); fflush(lf); fclose(lf); } }
-	};
-
-	char const * const env = getenv("OPENTS_LAN_PEERS");
-	if (env != nullptr && env[0] != '\0') {
-		size_t const length = strlen(env);
-		char * copy = new char[length + 1];
-		memcpy(copy, env, length + 1);
-
-		for (char * p = copy; *p != '\0'; p++) {
-			if (*p == ',' || std::isspace(static_cast<unsigned char>(*p))) *p = '\0';
-		}
-		char * start = copy;
-		char const * const end = copy + length;
-		while (start <= end) {
-			if (*start != '\0') add_one(start);
-			start += strlen(start) + 1;
-		}
-		delete[] copy;
-	}
-
-	std::string const path = User_File_Write_Name("LAN_Peers.txt");
-	FILE * file = fopen(path.c_str(), "r");
-	if (file != nullptr) {
-		char line[256];
-		while (fgets(line, sizeof(line), file) != nullptr) {
-			add_one(line);
-		}
-		fclose(file);
-	} else {
-		// Leave a template behind so the option is discoverable: the player
-		// only has to open this file and add the other machine's address.
-		FILE * created = fopen(path.c_str(), "w");
-		if (created != nullptr) {
-			fputs("# OpenTS LAN peers - one IPv4 address per line.\n"
-				  "# Add the IP of each Mac you want to find, then relaunch.\n"
-				  "# Example: 192.168.1.20\n"
-				  "# Lines starting with # are ignored.\n", created);
-			fclose(created);
-		}
-		DebugString("LAN peers: no %s (template created)\n", path.c_str());
-	}
-
-	{ FILE *lf = fopen("/tmp/opents_lan.log", "a");
-	  if (lf) { fprintf(lf, "[LAN] peers=%d file=%s\n", added, path.c_str()); fflush(lf); fclose(lf); } }
-}
-
-
 void IPXManagerClass::Configure_LAN(unsigned short port)
 {
 	Shutdown();
-
-	// The lobby's transport diagnostics cover this session only.
-	LanDiag::Reset();
 
 	if (port == 0) {
 		port = static_cast<unsigned short>(WestwoodOnline_PortNumber);
@@ -314,8 +219,6 @@ void IPXManagerClass::Configure_LAN(unsigned short port)
 
 	PacketTransport = udp;
 	TransportMode = TRANSPORT_LAN;
-
-	Add_Configured_LAN_Peers(*this, port);
 }
 
 
@@ -1165,10 +1068,13 @@ int IPXManagerClass::Service(void)
 		}
 	}
 	for (i = 0; i < NumConnections; i++) {
+		bool const was_bad = Connection[i]->Is_Bad();
 		if (!Connection[i]->Service()) {
 			rc = 0;
 			BadConnection = Connection[i]->ID;
-			DebugString("Error - Connection %d has gone bad\n", BadConnection);
+			if (!was_bad) {
+				DebugString("Error - Connection %d has gone bad\n", BadConnection);
+			}
 		}
 	}
 
@@ -1406,6 +1312,35 @@ unsigned int IPXManagerClass::Response_Time(void)
 }	/* end of Response_Time */
 
 
+/// <summary>Returns the worst smoothed round trip among the private links, or nothing while any link is unmeasured.</summary>
+std::optional<NetTiming::Milliseconds> IPXManagerClass::Worst_Local_Round_Trip_MS(void) const
+{
+	NetTiming::Milliseconds worst = 0;
+	for (int i = 0; i < NumConnections; i++) {
+		std::optional<NetTiming::Milliseconds> const round_trip = Connection[i]->Smoothed_Round_Trip_MS();
+		if (!round_trip) {
+			return(std::nullopt);
+		}
+		worst = std::max(worst, *round_trip);
+	}
+
+	return(worst);
+}
+
+
+/// <summary>Returns the smoothed round trip to the given player, or nothing when the player has no link or it is unmeasured.</summary>
+std::optional<NetTiming::Milliseconds> IPXManagerClass::Round_Trip_MS(int id) const
+{
+	for (int i = 0; i < NumConnections; i++) {
+		if (Connection[i]->ID == id) {
+			return(Connection[i]->Smoothed_Round_Trip_MS());
+		}
+	}
+
+	return(std::nullopt);
+}
+
+
 /// <summary>
 /// Fetches the average response time of a single connection.
 /// This routine is used by the network queue logic to pace itself against the slowest
@@ -1484,22 +1419,23 @@ void IPXManagerClass::Store_Stats(void)
 /// column of round trip, resend and packet loss figures for every remote player in the
 /// game. Use this routine when the multiplayer debug display has been switched on.
 /// </summary>
-void IPXManagerClass::Multiplayer_Debug_Print(void)
+void IPXManagerClass::Multiplayer_Debug_Print(int top)
 {
 	char buffer[256];
 
-	sprintf(buffer, "Rtr delta : %d", 1000 * RetryDelta / TIMER_SECOND);
-	Fancy_Text_Print(buffer, *VisibleSurface, VisibleSurface->Get_Rect(), Point2D(0, 450), Fetch_Scheme_By_Name("Grey"), TBLACK, TextPrintType(TPF_NOSHADOW|TPF_EFNT));
+	sprintf(buffer, "Rtr delta : %d", RetryDelta * TIMER_TICK_MILLISECONDS);
+	Fancy_Text_Print(buffer, *LogicalSurface, LogicalSurface->Get_Rect(), Point2D(0, top + 50), Fetch_Scheme_By_Name("Grey"), TBLACK, TextPrintType(TPF_NOSHADOW|TPF_EFNT));
 
-	sprintf(buffer, "Rtr timeout : %d", 1000 * Timeout / TIMER_SECOND);
-	Fancy_Text_Print(buffer, *VisibleSurface, VisibleSurface->Get_Rect(), Point2D(0, 458), Fetch_Scheme_By_Name("Grey"), 0, TextPrintType(TPF_NOSHADOW|TPF_EFNT));
+	sprintf(buffer, "Rtr timeout : %d", Timeout * TIMER_TICK_MILLISECONDS);
+	Fancy_Text_Print(buffer, *LogicalSurface, LogicalSurface->Get_Rect(), Point2D(0, top + 58), Fetch_Scheme_By_Name("Grey"), 0, TextPrintType(TPF_NOSHADOW|TPF_EFNT));
 
 	sprintf(buffer, "Lat Fudge : %d", Session.LatencyFudge);
-	Fancy_Text_Print(buffer, *VisibleSurface, VisibleSurface->Get_Rect(), Point2D(0, 466), Fetch_Scheme_By_Name("Grey"), TBLACK, TextPrintType(TPF_NOSHADOW|TPF_EFNT));
+	Fancy_Text_Print(buffer, *LogicalSurface, LogicalSurface->Get_Rect(), Point2D(0, top + 66), Fetch_Scheme_By_Name("Grey"), TBLACK, TextPrintType(TPF_NOSHADOW|TPF_EFNT));
 
-	if (SentFrameSyncTimer / TIMER_SECOND) {
-		sprintf(buffer, "FSPS : %d", SentFrameSyncCount / (SentFrameSyncTimer / TIMER_SECOND));
-		Fancy_Text_Print(buffer, *VisibleSurface, VisibleSurface->Get_Rect(), Point2D(0, 474), Fetch_Scheme_By_Name("Grey"), TBLACK, TextPrintType(TPF_NOSHADOW|TPF_EFNT));
+	int const sync_milliseconds = SentFrameSyncTimer * TIMER_TICK_MILLISECONDS;
+	if (sync_milliseconds >= 1000) {
+		sprintf(buffer, "FSPS : %d", SentFrameSyncCount * 1000 / sync_milliseconds);
+		Fancy_Text_Print(buffer, *LogicalSurface, LogicalSurface->Get_Rect(), Point2D(0, top + 74), Fetch_Scheme_By_Name("Grey"), TBLACK, TextPrintType(TPF_NOSHADOW|TPF_EFNT));
 		if ((Frame & 0x7F) == 0x7F) {
 			SentFrameSyncTimer = 0;
 			SentFrameSyncCount = 0;
@@ -1511,27 +1447,27 @@ void IPXManagerClass::Multiplayer_Debug_Print(void)
 		if (house != NULL && house != PlayerPtr) {
 			int scheme = house->Scheme;
 
-			Fancy_Text_Print(Connection[i]->Name, *VisibleSurface, VisibleSurface->Get_Rect(), Point2D((i + 1) * 100, 402), ColorSchemes[scheme], TBLACK, TextPrintType(TPF_EFNT|TPF_NOSHADOW));
+			Fancy_Text_Print(Session.Shown_Name(Connection[i]->ID, Connection[i]->Name).c_str(), *LogicalSurface, LogicalSurface->Get_Rect(), Point2D((i + 1) * 100, top + 2), ColorSchemes[scheme], TBLACK, TextPrintType(TPF_EFNT|TPF_NOSHADOW));
 
 			int avg = Connection[i]->Queue->Avg_Response_Time();
-			sprintf(buffer, "Average  : %d", 1000 * avg / TIMER_SECOND);
-			Fancy_Text_Print(buffer, *VisibleSurface, VisibleSurface->Get_Rect(), Point2D((i + 1) * 100, 411), ColorSchemes[scheme], TBLACK, TextPrintType(TPF_EFNT|TPF_NOSHADOW));
+			sprintf(buffer, "Average  : %d", avg * TIMER_TICK_MILLISECONDS);
+			Fancy_Text_Print(buffer, *LogicalSurface, LogicalSurface->Get_Rect(), Point2D((i + 1) * 100, top + 11), ColorSchemes[scheme], TBLACK, TextPrintType(TPF_EFNT|TPF_NOSHADOW));
 
 			int max = Connection[i]->Queue->Max_Response_Time();
-			sprintf(buffer, "Max      : %d", 1000 * max / TIMER_SECOND);
-			Fancy_Text_Print(buffer, *VisibleSurface, VisibleSurface->Get_Rect(), Point2D((i + 1) * 100, 418), ColorSchemes[scheme], TBLACK, TextPrintType(TPF_EFNT|TPF_NOSHADOW));
+			sprintf(buffer, "Max      : %d", max * TIMER_TICK_MILLISECONDS);
+			Fancy_Text_Print(buffer, *LogicalSurface, LogicalSurface->Get_Rect(), Point2D((i + 1) * 100, top + 18), ColorSchemes[scheme], TBLACK, TextPrintType(TPF_EFNT|TPF_NOSHADOW));
 
 			int resends = Connection[i]->Num_Resends();
 			sprintf(buffer, "Resends  : %d", resends);
-			Fancy_Text_Print(buffer, *VisibleSurface, VisibleSurface->Get_Rect(), Point2D((i + 1) * 100, 425), ColorSchemes[scheme], TBLACK, TextPrintType(TPF_EFNT|TPF_NOSHADOW));
+			Fancy_Text_Print(buffer, *LogicalSurface, LogicalSurface->Get_Rect(), Point2D((i + 1) * 100, top + 25), ColorSchemes[scheme], TBLACK, TextPrintType(TPF_EFNT|TPF_NOSHADOW));
 
 			int numlost = std::max(0, Connection[i]->Num_Lost());
 			sprintf(buffer, "Num lost : %d", numlost);
-			Fancy_Text_Print(buffer, *VisibleSurface, VisibleSurface->Get_Rect(), Point2D((i + 1) * 100, 432), ColorSchemes[scheme], TBLACK, TextPrintType(TPF_EFNT|TPF_NOSHADOW));
+			Fancy_Text_Print(buffer, *LogicalSurface, LogicalSurface->Get_Rect(), Point2D((i + 1) * 100, top + 32), ColorSchemes[scheme], TBLACK, TextPrintType(TPF_EFNT|TPF_NOSHADOW));
 
 			int pcnt_lost = Connection[i]->Percent_Lost();
 			sprintf(buffer, "Pcnt lost: %d", pcnt_lost);
-			Fancy_Text_Print(buffer, *VisibleSurface, VisibleSurface->Get_Rect(), Point2D((i + 1) * 100, 439), ColorSchemes[scheme], TBLACK, TextPrintType(TPF_EFNT|TPF_NOSHADOW));
+			Fancy_Text_Print(buffer, *LogicalSurface, LogicalSurface->Get_Rect(), Point2D((i + 1) * 100, top + 39), ColorSchemes[scheme], TBLACK, TextPrintType(TPF_EFNT|TPF_NOSHADOW));
 
 			int process_time = 0;
 			for (int j = 0; j < Session.Players.Count(); ++j) {
@@ -1541,16 +1477,16 @@ void IPXManagerClass::Multiplayer_Debug_Print(void)
 				}
 			}
 			sprintf(buffer, "Process : %d", process_time);
-			Fancy_Text_Print(buffer, *VisibleSurface, VisibleSurface->Get_Rect(), Point2D((i + 1) * 100, 446), ColorSchemes[scheme], TBLACK, TextPrintType(TPF_EFNT|TPF_NOSHADOW));
+			Fancy_Text_Print(buffer, *LogicalSurface, LogicalSurface->Get_Rect(), Point2D((i + 1) * 100, top + 46), ColorSchemes[scheme], TBLACK, TextPrintType(TPF_EFNT|TPF_NOSHADOW));
 
 			sprintf(buffer, "Frame   : %d", -Session.PlayerLatency[i]);
-			Fancy_Text_Print(buffer, *VisibleSurface, VisibleSurface->Get_Rect(), Point2D((i + 1) * 100, 453), ColorSchemes[scheme], TBLACK, TextPrintType(TPF_EFNT|TPF_NOSHADOW));
+			Fancy_Text_Print(buffer, *LogicalSurface, LogicalSurface->Get_Rect(), Point2D((i + 1) * 100, top + 53), ColorSchemes[scheme], TBLACK, TextPrintType(TPF_EFNT|TPF_NOSHADOW));
 
 			sprintf(buffer, "Queue s/r: %d/%d", Connection[i]->Queue->Num_Send(), Connection[i]->Queue->Num_Receive());
-			Fancy_Text_Print(buffer, *VisibleSurface, VisibleSurface->Get_Rect(), Point2D((i + 1) * 100, 460), ColorSchemes[scheme], TBLACK, TextPrintType(TPF_EFNT|TPF_NOSHADOW));
+			Fancy_Text_Print(buffer, *LogicalSurface, LogicalSurface->Get_Rect(), Point2D((i + 1) * 100, top + 60), ColorSchemes[scheme], TBLACK, TextPrintType(TPF_EFNT|TPF_NOSHADOW));
 
 			sprintf(buffer, "Missed o/m: %d/%d", Connection[i]->Missed_Overall(), Connection[i]->Missed_Magic());
-			Fancy_Text_Print(buffer, *VisibleSurface, VisibleSurface->Get_Rect(), Point2D((i + 1) * 100, 467), ColorSchemes[scheme], TBLACK, TextPrintType(TPF_EFNT|TPF_NOSHADOW));
+			Fancy_Text_Print(buffer, *LogicalSurface, LogicalSurface->Get_Rect(), Point2D((i + 1) * 100, top + 67), ColorSchemes[scheme], TBLACK, TextPrintType(TPF_EFNT|TPF_NOSHADOW));
 		}
 	}
 }
@@ -1577,6 +1513,9 @@ void IPXManagerClass::Reset_Response_Time(bool zero)
 
 	for (i = 0; i < NumConnections; i++) {
 		Connection[i]->Queue->Reset_Response_Time(zero);
+		if (zero) {
+			Connection[i]->Reset_Round_Trip_Time();
+		}
 	}
 
 	if (GlobalChannel)

@@ -7,7 +7,6 @@
  * See LICENSE.md for applicable additional terms and warranty disclaimers.
  ******************************************************************************/
 
-#define INCLUDE_COM
 #include "always.h"
 
 #include "tag.h"
@@ -235,7 +234,7 @@ bool TagClass::Is_Trigger_Attached(TriggerClass *trigger) const
 
 /// <summary>
 /// Springs this tag in response to a game event.
-/// Every trigger hanging off this tag is offered the event and any that recognize it
+/// Each trigger on this tag is checked against the event and any that recognize it
 /// will fire their actions. The tag type's persistence decides what becomes of the tag
 /// afterwards -- it may detach itself from whatever it was riding on and queue itself
 /// for destruction, or it may stay behind to fire again.
@@ -347,7 +346,10 @@ void TagClass::Delete_All(void)
 /// <param name="global">The global flag that just changed.</param>
 void TagClass::Timer_Global_Reset(int global)
 {
-	Trigger->Reset_Global_Linked_Timed_Events(global);
+	// A tag outlives a destroyed trigger with no link to take its place.
+	if (Trigger != nullptr) {
+		Trigger->Reset_Global_Linked_Timed_Events(global);
+	}
 }
 
 
@@ -357,7 +359,9 @@ void TagClass::Timer_Global_Reset(int global)
 /// <param name="local">The local variable that just changed.</param>
 void TagClass::Timer_Local_Reset(int local)
 {
-	Trigger->Reset_Local_Linked_Timed_Events(local);
+	if (Trigger != nullptr) {
+		Trigger->Reset_Local_Linked_Timed_Events(local);
+	}
 }
 
 
@@ -424,16 +428,9 @@ void TagClass::Detach(AbstractClass const * target, bool all)
 }
 
 
-/// <summary>
-/// Fetches the class identifier that this tag persists under.
-/// </summary>
-/// <param name="retval">Pointer to the identifier to fill in.</param>
-/// <returns>Returns with S_OK, or E_POINTER if no destination was supplied.</returns>
-HRESULT STDMETHODCALLTYPE TagClass::GetClassID(CLSID * retval)
+ClassID TagClass::Class_ID(void) const
 {
-	if (retval == NULL) return(E_POINTER);
-	*retval = CLSID_TagClass;
-	return(S_OK);
+	return(ClassID_TagClass);
 }
 
 
@@ -447,10 +444,14 @@ void TagClass::Compute_CRC(CRCEngine & crc) const
 {
 	BASECLASS::Compute_CRC(crc);
 
-	crc(Class->Fetch_ID());
-	if (Trigger != NULL) crc(Trigger->Fetch_ID());
-
+	crc(Class->HeapID);
+	// A trigger is never given an ID, so its type's heap position is hashed, or -1 for none.
+	crc(Trigger != NULL ? Trigger->Class->Fetch_Heap_ID() : -1);
+	crc(AttachCount);
+	crc(CellID.X);
+	crc(CellID.Y);
 	crc(IsToDie);
+	crc(IsCurrentlySprung);
 }
 
 

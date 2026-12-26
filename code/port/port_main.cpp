@@ -23,6 +23,7 @@
 #include <cstring>
 #include <string>
 
+#include "dbgprint.h"
 #include "except.h"
 
 /*
@@ -35,6 +36,9 @@ extern int WinMain(void *instance, void *previous, char *command_line, int comma
 int main(int argc, char **argv)
 {
 	Install_Exception_Handler();
+
+	// startup.cpp initializes the log only on Windows, where it reads the command line itself.
+	Debug_Init(argc, (char const **)argv);
 
 	/*
 	 * Rebuild the command line the loader would have supplied, so that the

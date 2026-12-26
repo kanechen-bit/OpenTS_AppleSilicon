@@ -51,6 +51,7 @@
 #include "rules.h"
 
 #include "_bench.h"
+#include "_deploymentconfig.h"
 #include "_palette.h"
 #include "_rules.h"
 #include "_warhead.h"
@@ -59,13 +60,16 @@
 #include "airctype.h"
 #include "anim.h"
 #include "animtype.h"
+#include "armortype.h"
 #include "bench.h"
 #include "builtype.h"
 #include "bullettype.h"
 #include "ccfile.h"
 #include "conquer.h"
+#include "crc.h"
 #include "convert.h"
 #include "dbgprint.h"
+#include "deploymentconfig.h"
 #include "findmake.h"
 #include "globals.h"
 #include "house.h"
@@ -75,13 +79,16 @@
 #include "mission.h"
 #include "movie.h"
 #include "overtype.h"
+#include "powerup.h"
 #include "psystype.h"
 #include "ptype.h"
 #include "savestream.h"
 #include "scheme.h"
 #include "script.h"
+#include "session.h"
 #include "side.h"
 #include "smudtype.h"
+#include "statehash.h"
 #include "stimer.h"
 #include "sun.h"
 #include "suprtype.h"
@@ -100,6 +107,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <memory>
 
 
 void Difficulty_Get(CCINIClass const & ini, DifficultyClass & diff, char const * section);
@@ -169,6 +177,11 @@ RulesClass::RulesClass(void) :
 	InfantryReserve(2000),
 	InfantryBaseMult(2),
 	SoloCrateMoney(2000),
+	CrateMoneyBonus(900),
+	IsArmorCrateStacking(false),
+	IsFirepowerCrateStacking(false),
+	IsArmorCrateStackingAdditive(false),
+	IsFirepowerCrateStackingAdditive(false),
 	UnitCrateType(NULL),
 	PatrolTime(.016),
 	CloakDelay(0),
@@ -188,8 +201,11 @@ RulesClass::RulesClass(void) :
 	IQHarvester(3),
 	IQSellBack(2),
 	AIBaseSpacing(1),
+	AINavalYardAdjacency(20),
+	AINavalYardMinimumWater(128),
 	SilverCrate(CRATE_HEAL_BASE),
 	WoodCrate(CRATE_MONEY),
+	WaterCrate(CRATE_MONEY),
 	CrateMinimum(1),
 	CrateMaximum(255),
 	LZScanRadius(16*CELL_LEPTON_W),
@@ -225,6 +241,7 @@ RulesClass::RulesClass(void) :
 	IsComputerParanoid(true),
 	IsCurleyShuffle(false),
 	IsMultiMCV(false),
+	IsRecheckPrerequisites(false),
 	IsBlendedFog(true),
 	IsCompEasyBonus(true),
 	IsFineDifficulty(false),
@@ -374,6 +391,7 @@ RulesClass::RulesClass(void) :
 	AircraftFogReveal(6),
 	WoodCrateImg(NULL),
 	CrateImg(NULL),
+	WaterCrateImg(NULL),
 	DropPod(),
 	DeadBodies(),
 	MetallicDebris(),
@@ -410,6 +428,7 @@ RulesClass::RulesClass(void) :
 	TiberiumStrength(10),
 	MinLowPowerProductionSpeed(.5),
 	MultipleFactory(1),
+	MultipleFactoryCap(0),
 	CraterLevel(4),
 	TreeFlammability(.1),
 	MissileSpeedVar(.25),
@@ -428,6 +447,7 @@ RulesClass::RulesClass(void) :
 	HoverBrake(.03),
 	HoverDampen(.8),
 	PlacementDelay(.05),
+	AISharedQueues(),
 	ExplosiveVoxelDebris(),
 	TireVoxelDebris(NULL),
 	ScrapVoxelDebris(NULL),
@@ -436,7 +456,9 @@ RulesClass::RulesClass(void) :
 	RevealTriggerRadius(5),
 	IceCrackingWeight(2),
 	IceBreakingWeight(4),
+	ShipSinkingWeight(3.0),
 	IceCrackSounds(),
+	IceBreakSounds(),
 	CliffBackImpassability(0),
 	VeteranRatio(10),
 	VeteranCombat(1),
@@ -446,6 +468,7 @@ RulesClass::RulesClass(void) :
 	VeteranROF(1),
 	VeteranCap(1),
 	CloakSound(VOC_NONE),
+	SinkingSound(VOC_NONE),
 	SellSound(VOC_NONE),
 	GameClosed(VOC_NONE),
 	IncomingMessage(VOC_NONE),
@@ -531,6 +554,8 @@ RulesClass::RulesClass(void) :
 	GDIBaseDefenseCoefficient(1),
 	ComputerBaseDefenseResponse(3),
 	AIDetectDisguise(false),
+	FireSaleKeepThreshold(8),
+	FireSaleStructureWeight(2),
 	MaximumBaseDefenseValue(60),
 	BaseUnit(),
 	HarvesterUnit(),
@@ -593,7 +618,38 @@ RulesClass::RulesClass(void) :
 	HunterSeekerDescendProximity(0),
 	HunterSeekerDescentSpeed(0),
 	HunterSeekerAscentSpeed(0),
-	HunterSeekerEmergeSpeed(0)
+	HunterSeekerEmergeSpeed(0),
+	UpgradeVeteranSound(VOC_NONE),
+	UpgradeEliteSound(VOC_NONE),
+	VoxUnitPromoted(VOX_NONE),
+	VeteranFlashTimer(0),
+	EliteFlashTimer(0),
+	ComesNearWaypointDistance(CELL_LEPTON_W * 5),
+	IsCellTagsIgnoreStealth(true),
+	IsAIRepairBaseNodes(false),
+	Ground(),
+	CratePowerups{
+		{50},   // CRATE_MONEY
+		{20},   // CRATE_UNIT
+		{1},    // CRATE_HEAL_BASE
+		{3},    // CRATE_CLOAK
+		{5},    // CRATE_EXPLOSION
+		{5},    // CRATE_NAPALM
+		{20},   // CRATE_SQUAD
+		{1},    // CRATE_DARKNESS
+		{1},    // CRATE_REVEAL
+		{10},   // CRATE_ARMOR
+		{10},   // CRATE_SPEED
+		{10},   // CRATE_FIREPOWER
+		{1},    // CRATE_ICBM
+		{3},    // CRATE_INVULN
+		{1},    // CRATE_VETERAN
+		{1},    // CRATE_ION_STORM
+		{1},    // CRATE_GAS
+		{1},    // CRATE_TIBERIUM
+		{1}     // CRATE_POD
+	},
+	MissionControl()
 {
 	/// nothing
 }
@@ -610,16 +666,45 @@ RulesClass::~RulesClass(void)
 }
 
 
+namespace {
+	// The rule values as they stood before the first scenario.
+	std::unique_ptr<RulesClass> Baseline;
+}
+
+
+/// <summary>
+/// Records the current rule values, land types, crate settings and mission controls as the ones
+/// every later Initialize starts from. Call it once, after the startup rule files are read and
+/// before the first scenario.
+/// </summary>
+void RulesClass::Set_Baseline(void) const
+{
+	std::unique_ptr<RulesClass> baseline = std::make_unique<RulesClass>(*this);
+	// Initialize deletes every type these values could refer to, so the copy refers to none.
+	for (int index = 0; index < AbstractTypes.Count(); index++) {
+		baseline->Detach(AbstractTypes[index], true);
+	}
+	Baseline = std::move(baseline);
+}
+
+
 /// <summary>
 /// Builds the game's rule data from scratch.
 /// This routine wipes every object type heap clean, reloads the art database, and then
-/// processes the rule file supplied. The Firestorm and language specific rule files are
-/// layered over the top afterwards, so that each may override what came before it.
+/// processes the rule file supplied. The language, Firestorm and multiplayer rule files are
+/// layered over the top afterwards, so that each may override what came before it. The
+/// caller's own overrides are applied after this returns, so a scenario outranks them all.
 /// </summary>
 /// <remarks>Every type object in the game is destroyed here, so nothing may be holding a
-/// pointer to one when this routine is called.</remarks>
+/// pointer to one when this routine is called. The rule values, land types, crate settings and
+/// mission controls first return to the ones Set_Baseline recorded, so a value an earlier
+/// scenario set there does not reach the next game.</remarks>
 void RulesClass::Initialize(CCINIClass const & ini)
 {
+	if (Baseline != nullptr) {
+		*this = *Baseline;
+	}
+
 	while (ColorSchemes.Count()) {
 		delete ColorSchemes[0];
 	}
@@ -668,6 +753,9 @@ void RulesClass::Initialize(CCINIClass const & ini)
 	while (::Warheads.Count()) {
 		delete ::Warheads[0];
 	}
+	while (ArmorTypes.Count()) {
+		delete ArmorTypes[0];
+	}
 	while (VoxelAnimTypes.Count()) {
 		delete VoxelAnimTypes[0];
 	}
@@ -691,7 +779,7 @@ void RulesClass::Initialize(CCINIClass const & ini)
 	Load_Art_INI();
 
 	if (Addon_Enabled(ADDON_FIRESTORM) == true) {
-		CCFileClass artfsfile("ARTFS.INI");
+		CCFileClass artfsfile(DeploymentConfig.ArtExpansionFile.c_str());
 		if (artfsfile.Is_Available() == true) {
 			ArtINI.Load(artfsfile, false);
 		}
@@ -700,7 +788,7 @@ void RulesClass::Initialize(CCINIClass const & ini)
 	Heap_Maximums(ini);
 	Addition(ini);
 
-	CCFileClass langfile("LANGRULE.INI");
+	CCFileClass langfile(DeploymentConfig.LanguageRulesFile.c_str());
 	if (langfile.Is_Available() == true) {
 		CCINIClass langini;
 		if (langini.Load(langfile, true) > 1) {
@@ -714,11 +802,25 @@ void RulesClass::Initialize(CCINIClass const & ini)
 		Addition(FSRuleINI);
 	}
 
-	CCFileClass langfsfile("LANGFS.INI");
+	CCFileClass langfsfile(DeploymentConfig.LanguageRulesExpansionFile.c_str());
 	if (langfsfile.Is_Available() == true) {
 		CCINIClass langfsini;
 		langfsini.Load(langfsfile, false);
 		Addition(langfsini);
+	}
+
+	// A pass over an empty database still walks every type heap, so the section counts keep
+	// that cost off a deployment that ships neither file.
+	if (Session.Type != GAME_NORMAL) {
+		if (MPRuleINI.Section_Count() > 0) {
+			DebugString("Processing %s\n", DeploymentConfig.MultiplayerRulesFile.c_str());
+			Addition(MPRuleINI);
+		}
+
+		if (Addon_Enabled(ADDON_FIRESTORM) == true && FSMPRuleINI.Section_Count() > 0) {
+			DebugString("Processing %s\n", DeploymentConfig.MultiplayerRulesExpansionFile.c_str());
+			Addition(FSMPRuleINI);
+		}
 	}
 }
 
@@ -747,6 +849,7 @@ bool RulesClass::Addition(CCINIClass const & ini)
 	Do_OverlayTypes(ini);
 	Do_WeaponTypes(ini);
 	Do_SuperWeaponTypes(ini);
+	Do_ArmorTypes(ini);
 	Do_WarheadTypes(ini);
 	Do_SmudgeTypes(ini);
 	Do_TerrainTypes(ini);
@@ -758,6 +861,7 @@ bool RulesClass::Addition(CCINIClass const & ini)
 	Do_VoxelAnimTypes(ini);
 	Do_ParticleTypes(ini);
 	Do_ParticleSystemTypes(ini);
+	Do_Tiberiums(ini);
 
 	Jumpjet_Controls(ini);
 	MPlayer(ini);
@@ -766,6 +870,7 @@ bool RulesClass::Addition(CCINIClass const & ini)
 	Land_Types(ini);
 	IQ(ini);
 
+	Production_Categories(ini);
 	General(ini);
 	Objects(ini);
 	Difficulty(ini);
@@ -773,11 +878,10 @@ bool RulesClass::Addition(CCINIClass const & ini)
 	Combat_Damage(ini);
 	Audio_Visual_Rules(ini);
 	Special_Weapons(ini);
-	bool result = TiberiumClass::Process(ini);
 
 	BEnd(BENCH_RULES);
 
-	return(result);
+	return(true);
 }
 
 
@@ -841,6 +945,7 @@ bool RulesClass::Audio_Visual_Rules(CCINIClass const & ini)
 		ScrollMultiplier = ini.Get_Float(AUDIOVISUAL, "ScrollMultiplier", ScrollMultiplier);
 		ShakeScreen = ini.Get_Int(AUDIOVISUAL, "ShakeScreen", ShakeScreen);
 		CloakSound = ini.Get_VocType(AUDIOVISUAL, "CloakSound", CloakSound);
+		SinkingSound = ini.Get_VocType(AUDIOVISUAL, "SinkingSound", SinkingSound);
 		SellSound = ini.Get_VocType(AUDIOVISUAL, "SellSound", SellSound);
 		GameClosed = ini.Get_VocType(AUDIOVISUAL, "GameClosed", GameClosed);
 		IncomingMessage = ini.Get_VocType(AUDIOVISUAL, "IncomingMessage", IncomingMessage);
@@ -906,6 +1011,7 @@ bool RulesClass::Audio_Visual_Rules(CCINIClass const & ini)
 
 		IceCrackSounds.Clear();
 		IceCrackSounds = ini.Get_VocType_List(ini, AUDIOVISUAL, "IceCrackSounds", IceCrackSounds);
+		IceBreakSounds = ini.Get_VocType_List(ini, AUDIOVISUAL, "IceBreakSounds", IceBreakSounds);
 
 		AmbientLightChangeRate = ini.Get_Float(AUDIOVISUAL, "AmbientChangeRate", AmbientLightChangeRate);
 		AmbientLightChangeStep = ini.Get_Float(AUDIOVISUAL, "AmbientChangeStep", AmbientLightChangeStep);
@@ -918,6 +1024,13 @@ bool RulesClass::Audio_Visual_Rules(CCINIClass const & ini)
 
 		EMPulseSparkles = TGet_Class(ini, AUDIOVISUAL, "EMPulseSparkles", EMPulseSparkles);
 		WebbedInfantry = TGet_Class(ini, AUDIOVISUAL, "WebbedInfantry", WebbedInfantry);
+
+		UpgradeVeteranSound = ini.Get_VocType(AUDIOVISUAL, "UpgradeVeteranSound", UpgradeVeteranSound);
+		UpgradeEliteSound = ini.Get_VocType(AUDIOVISUAL, "UpgradeEliteSound", UpgradeEliteSound);
+		VoxUnitPromoted = ini.Get_VoxType(AUDIOVISUAL, "VoxUnitPromoted", VoxUnitPromoted);
+		VeteranFlashTimer = ini.Get_Int(AUDIOVISUAL, "VeteranFlashTimer", VeteranFlashTimer);		
+		EliteFlashTimer = ini.Get_Int(AUDIOVISUAL, "EliteFlashTimer", EliteFlashTimer);
+
 		return(true);
 	}
 	return(false);
@@ -938,6 +1051,7 @@ bool RulesClass::Crate_Rules(CCINIClass const & ini)
 		IsFreeMCV = ini.Get_Bool(CRATERULES, "FreeMCV", IsFreeMCV);
 		WoodCrateImg = TGet_Class(ini, CRATERULES, "WoodCrateImg", WoodCrateImg);
 		CrateImg = TGet_Class(ini, CRATERULES, "CrateImg", CrateImg);
+		WaterCrateImg = TGet_Class(ini, CRATERULES, "WaterCrateImg", WaterCrateImg);
 		HealCrateSound = ini.Get_VocType(CRATERULES, "HealCrateSound", HealCrateSound);
 		CrateMinimum = ini.Get_Int(CRATERULES, "CrateMinimum", CrateMinimum);
 		CrateMaximum = ini.Get_Int(CRATERULES, "CrateMaximum", CrateMaximum);
@@ -945,9 +1059,14 @@ bool RulesClass::Crate_Rules(CCINIClass const & ini)
 		CrateTime = ini.Get_Float(CRATERULES, "CrateRegen", CrateTime);
 		UnitCrateType = TGet_Class(ini, CRATERULES, "UnitCrateType", UnitCrateType);
 		SoloCrateMoney = ini.Get_Int(CRATERULES, "SoloCrateMoney", SoloCrateMoney);
+		CrateMoneyBonus = ini.Get_Int(CRATERULES, "CrateMoneyBonus", CrateMoneyBonus);
+		IsArmorCrateStacking = ini.Get_Bool(CRATERULES, "ArmorCrateStacks", IsArmorCrateStacking);
+		IsFirepowerCrateStacking = ini.Get_Bool(CRATERULES, "FirepowerCrateStacks", IsFirepowerCrateStacking);
+		IsArmorCrateStackingAdditive = ini.Get_Bool(CRATERULES, "ArmorCrateStacksAdditively", IsArmorCrateStackingAdditive);
+		IsFirepowerCrateStackingAdditive = ini.Get_Bool(CRATERULES, "FirepowerCrateStacksAdditively", IsFirepowerCrateStackingAdditive);
 		SilverCrate = ini.Get_CrateType(CRATERULES, "SilverCrate", SilverCrate);
 		WoodCrate = ini.Get_CrateType(CRATERULES, "WoodCrate", WoodCrate);
-		//WaterCrate = ini.Get_CrateType(CRATERULES, "WaterCrate", WaterCrate);
+		WaterCrate = ini.Get_CrateType(CRATERULES, "WaterCrate", WaterCrate);
 		return(true);
 	}
 	return(false);
@@ -1041,6 +1160,27 @@ bool RulesClass::Color_Schemes(CCINIClass const & ini)
 }
 
 
+/// <summary>
+/// Adds the production categories that [ProductionCategories] lists after the ones already
+/// known. A name already known keeps its place.
+/// </summary>
+/// <returns>bool; Does the file list any production category?</returns>
+bool RulesClass::Production_Categories(CCINIClass const & ini)
+{
+	static char const * const SECTION = "ProductionCategories";
+	int const count = ini.Entry_Count(SECTION);
+	for (int index = 0; index < count; index++) {
+		std::string name = ini.Get_String(SECTION, ini.Get_Entry(SECTION, index));
+		strtrim(name.data());
+		name.resize(std::strlen(name.c_str()));
+		if (!name.empty() && ProductionCategories.Add(name) == PRODCAT_NONE) {
+			DebugString("[%s] \"%s\" ignored: the name has a comma or colon, or the list is full.\n", SECTION, name.c_str());
+		}
+	}
+	return(count > 0);
+}
+
+
 /***********************************************************************************************
  * RulesClass::General -- Process the general main game rules.                                 *
  *                                                                                             *
@@ -1078,6 +1218,7 @@ bool RulesClass::General(CCINIClass const & ini)
 		AircraftFogReveal = ini.Get_Int(GENERAL, "AircraftFogReveal", AircraftFogReveal);
 		MinLowPowerProductionSpeed = ini.Get_Float(GENERAL, "MinProductionSpeed", MinLowPowerProductionSpeed);
 		MultipleFactory = ini.Get_Float(GENERAL, "MultipleFactory", MultipleFactory);
+		MultipleFactoryCap = ini.Get_Int(GENERAL, "MultipleFactoryCap", MultipleFactoryCap);
 		CraterLevel = ini.Get_Int(GENERAL, "CraterLevel", CraterLevel);
 		TreeFlammability = ini.Get_Float(GENERAL, "TreeFlammability", TreeFlammability);
 		MissileROTVar = ini.Get_Float(GENERAL, "MissileROTVar", MissileROTVar);
@@ -1110,8 +1251,22 @@ bool RulesClass::General(CCINIClass const & ini)
 		CloakingStages = ini.Get_Int(GENERAL, "CloakingStages", CloakingStages);
 		IceCrackingWeight = ini.Get_Float(GENERAL, "IceCrackingWeight", IceCrackingWeight);
 		IceBreakingWeight = ini.Get_Float(GENERAL, "IceBreakingWeight", IceBreakingWeight);
+		ShipSinkingWeight = ini.Get_Float(GENERAL, "ShipSinkingWeight", ShipSinkingWeight);
 		CliffBackImpassability = ini.Get_Int(GENERAL, "CliffBackImpassability", CliffBackImpassability);
 		PlacementDelay = ini.Get_Float(GENERAL, "PlacementDelay", PlacementDelay);
+		if (ini.Is_Present(GENERAL, "AISharedQueues")) {
+			std::string aisharedqueues = ini.Get_String(GENERAL, "AISharedQueues");
+			AISharedQueues.fill(false);
+			for (char * token = strtok(aisharedqueues.data(), ","); token != NULL; token = strtok(NULL, ",")) {
+				strtrim(token);
+				int const index = Production_Queue_From_Name(ProductionCategories, token).Index();
+				if (index >= 0) {
+					AISharedQueues[index] = true;
+				} else if (*token != '\0') {
+					DebugString("[%s] AISharedQueues: unknown queue name \"%s\", ignored.\n", GENERAL, token);
+				}
+			}
+		}
 		TrackedUphill = ini.Get_Float(GENERAL, "TrackedUphill", TrackedUphill);
 		TrackedDownhill = ini.Get_Float(GENERAL, "TrackedDownhill", TrackedDownhill);
 		WheeledUphill = ini.Get_Float(GENERAL, "WheeledUphill", WheeledUphill);
@@ -1143,6 +1298,7 @@ bool RulesClass::General(CCINIClass const & ini)
 		Crew = TGet_Class(ini, GENERAL, "Crew", Crew);
 		IsCurleyShuffle = ini.Get_Bool(GENERAL, "CurleyShuffle", IsCurleyShuffle);
 		IsMultiMCV = ini.Get_Bool(GENERAL, "MultiMCV", IsMultiMCV);
+		IsRecheckPrerequisites = ini.Get_Bool(GENERAL, "RecheckPrerequisites", IsRecheckPrerequisites);
 		IsFineDifficulty = ini.Get_Bool(GENERAL, "FineDiffControl", IsFineDifficulty);
 		TeamDelays = ini.Get_IntList(GENERAL, "TeamDelays", TeamDelays);
 		AIHateDelays = ini.Get_IntList(GENERAL, "AIHateDelays", AIHateDelays);
@@ -1220,7 +1376,6 @@ bool RulesClass::General(CCINIClass const & ini)
 		IsBlendedFog = ini.Get_Bool(GENERAL, "BlendedFog", IsBlendedFog);
 		AttackingAircraftSightRange = ini.Get_Int(GENERAL, "AttackingAircraftSightRange", AttackingAircraftSightRange);
 		LeptonsPerSightIncrease = ini.Get_Int(GENERAL, "LeptonsPerSightIncrease", LeptonsPerSightIncrease);
-		TiberiumTransmogrify = ini.Get_Int(GENERAL, "TiberiumTransmogrify", TiberiumTransmogrify);
 		LightningFrequency = int(ini.Get_Float(GENERAL, "IonLightningFrequency", LightningFrequency / 10) * 10);
 		LightningRandomness = ini.Get_Int(GENERAL, "IonLightningRandomness", LightningRandomness);
 		LightningDamage = ini.Get_Int(GENERAL, "IonLightningDamage", LightningDamage);
@@ -1285,6 +1440,8 @@ bool RulesClass::General(CCINIClass const & ini)
 		EngineerCaptureLevel = (float)ini.Get_Float(GENERAL, "EngineerCaptureLevel", EngineerCaptureLevel);
 		EngineerDamage = (float)ini.Get_Float(GENERAL, "EngineerDamage", EngineerDamage);
 		TalkBubbleTime = int(TIMER_SECOND * ini.Get_Float(GENERAL, "TalkBubbleTime", TalkBubbleTime * (1.0f/TIMER_SECOND)));
+		ComesNearWaypointDistance = ini.Get_Int(GENERAL, "ComesNearWaypointDistance", ComesNearWaypointDistance);
+		IsCellTagsIgnoreStealth = ini.Get_Bool(GENERAL, "CellTagsIgnoreStealth", IsCellTagsIgnoreStealth);
 		return(true);
 	}
 	return(false);
@@ -1673,6 +1830,28 @@ bool RulesClass::Do_WeaponTypes(CCINIClass const & ini)
 
 
 /// <summary>
+/// Adds the armors that [ArmorTypes] lists after the ones already known, creating the built-in
+/// armors first when there are none.
+/// </summary>
+/// <returns>bool; Were any armors declared?</returns>
+bool RulesClass::Do_ArmorTypes(CCINIClass const & ini)
+{
+	if (ArmorTypes.Count() == 0) {
+		ArmorTypeClass::Create_Builtin();
+	}
+
+	char buffer[32];
+	int count = ini.Entry_Count("ArmorTypes");
+	for (int i = 0; i < count; i++) {
+		if (ini.Get_String("ArmorTypes", ini.Get_Entry("ArmorTypes", i), "", buffer, sizeof(buffer))) {
+			ArmorTypeClass::Find_Or_Make(buffer);
+		}
+	}
+	return(count > 0);
+}
+
+
+/// <summary>
 /// Creates the warhead types declared in the control file.
 /// Each entry of the warhead list names a warhead, which is created if the game has not
 /// heard of it before. The warhead then reads its own section for its damage behavior.
@@ -1725,6 +1904,26 @@ bool RulesClass::Do_ParticleSystemTypes(CCINIClass const & ini)
 	for (int i = 0; i < count; i++) {
 		if (ini.Get_String(PARTICLESYSTEMS, ini.Get_Entry(PARTICLESYSTEMS, i), "", buffer, sizeof(buffer))) {
 			ParticleSystemTypeClass::Find_Or_Make(buffer);
+		}
+	}
+	return(count > 0);
+}
+
+
+/// <summary>
+/// Creates the tiberium types declared in the control file.
+/// Each entry of the tiberium list names a type, which is created if the game has not heard
+/// of it before and one of the four slots is free.
+/// </summary>
+/// <returns>bool; Were any tiberium types declared?</returns>
+bool RulesClass::Do_Tiberiums(CCINIClass const & ini)
+{
+	static char const * const TIBERIUMS = "Tiberiums";
+	char buffer[32];
+	int count = ini.Entry_Count(TIBERIUMS);
+	for (int i = 0; i < count; i++) {
+		if (ini.Get_String(TIBERIUMS, ini.Get_Entry(TIBERIUMS, i), "", buffer, sizeof(buffer))) {
+			TiberiumClass::Find_Or_Make(buffer);
 		}
 	}
 	return(count > 0);
@@ -1796,6 +1995,8 @@ bool RulesClass::AI(CCINIClass const & ini)
 		IsComputerParanoid = ini.Get_Bool(AI, "Paranoid", IsComputerParanoid);
 		PowerEmergencyFraction = ini.Get_Float(AI, "PowerEmergency", PowerEmergencyFraction);
 		AIBaseSpacing = ini.Get_Int(AI, "AIBaseSpacing", AIBaseSpacing);
+		AINavalYardAdjacency = ini.Get_Int(AI, "AINavalYardAdjacency", AINavalYardAdjacency);
+		AINavalYardMinimumWater = ini.Get_Int(AI, "AINavalYardMinimumWater", AINavalYardMinimumWater);
 		GDIWallDefense = ini.Get_Float(AI, "GDIWallDefense", GDIWallDefense);
 		GDIWallDefenseCoefficient = ini.Get_Float(AI, "GDIWallDefenseCoefficient", GDIWallDefenseCoefficient);
 		NodBaseDefenseCoefficient = ini.Get_Float(AI, "NodBaseDefenseCoefficient", NodBaseDefenseCoefficient);
@@ -1814,6 +2015,9 @@ bool RulesClass::AI(CCINIClass const & ini)
 		MaximumBaseDefenseValue = ini.Get_Int(AI, "MaximumBaseDefenseValue", MaximumBaseDefenseValue);
 		ComputerBaseDefenseResponse = ini.Get_Int(AI, "ComputerBaseDefenseResponse", ComputerBaseDefenseResponse);
 		AIDetectDisguise = ini.Get_Bool(AI, "AIDetectDisguise", AIDetectDisguise);
+		FireSaleKeepThreshold = ini.Get_Int(AI, "FireSaleKeepThreshold", FireSaleKeepThreshold);
+		FireSaleStructureWeight = ini.Get_Int(AI, "FireSaleStructureWeight", FireSaleStructureWeight);
+		IsAIRepairBaseNodes = ini.Get_Bool(AI, "AIRepairBaseNodes", IsAIRepairBaseNodes);
 		return(true);
 	}
 	return(false);
@@ -1842,37 +2046,7 @@ bool RulesClass::Powerups(CCINIClass const & ini)
 		for (int crate = CRATE_FIRST; crate < CRATE_COUNT; crate++) {
 			char buffer[128];
 			if (ini.Get_String(POWERUPS, CrateNames[crate], "0,NONE", buffer, sizeof(buffer))) {
-
-				/*
-				**	Share odds.
-				*/
-				char * token = strtok(buffer, ",");
-				if (token) {
-					strtrim(token);
-					CrateShares[crate] = atoi(token);
-				}
-
-				/*
-				**	Animation to use.
-				*/
-				token = strtok(NULL, ",");
-				if (token) {
-					strtrim(token);
-					CrateAnims[crate] = Anim_From_Name(token);
-				}
-
-				/*
-				**	Optional data number.
-				*/
-				token = strtok(NULL, ",");
-				if (token != NULL) {
-					if (strchr(token, '%') != NULL) {
-						CrateData[crate] = atof(token) / 100;
-					} else {
-						strtrim(token);
-						CrateData[crate] = atof(token);
-					}
-				}
+				CratePowerups[crate].Read(buffer);
 			}
 		}
 		return(true);
@@ -1925,6 +2099,7 @@ bool RulesClass::Land_Types(CCINIClass const & ini)
 			"Float",
 			"Amphibious",
 			"Creep",
+			"FloatBeach",
 		};
 
 		GroundType * gptr = &Ground[land];
@@ -2090,10 +2265,9 @@ bool RulesClass::Do_Movies(CCINIClass const & ini)
 /// <summary>
 /// Writes the rule data out to a save game stream.
 /// </summary>
-void RulesClass::Save(IStream * stream)
+void RulesClass::Save(SaveStreamClass & stream)
 {
-	SaveStreamClass savestream(stream, SaveStreamClass::MODE_SAVE);
-	Serialize(savestream);
+	Serialize(stream);
 }
 
 
@@ -2102,11 +2276,10 @@ void RulesClass::Save(IStream * stream)
 /// </summary>
 /// <remarks>Be sure the object heaps have been loaded before calling this routine, since
 /// the pointer swizzle needs them.</remarks>
-void RulesClass::Load(IStream * stream)
+void RulesClass::Load(SaveStreamClass & stream)
 {
-	SaveStreamClass savestream(stream, SaveStreamClass::MODE_LOAD);
-	savestream.Set_Context("RulesClass");
-	Serialize(savestream);
+	stream.Set_Context("RulesClass");
+	Serialize(stream);
 }
 
 
@@ -2154,6 +2327,7 @@ void RulesClass::Serialize(SaveStreamClass & stream)
 	stream.Serialize(AircraftFogReveal);
 	stream.Serialize(WoodCrateImg);
 	stream.Serialize(CrateImg);
+	stream.Serialize(WaterCrateImg);
 	stream.Serialize(DropPod);
 	stream.Serialize(DeadBodies);
 	stream.Serialize(MetallicDebris);
@@ -2190,6 +2364,7 @@ void RulesClass::Serialize(SaveStreamClass & stream)
 	stream.Serialize(TiberiumStrength);
 	stream.Serialize(MinLowPowerProductionSpeed);
 	stream.Serialize(MultipleFactory);
+	stream.Serialize(MultipleFactoryCap);
 	stream.Serialize(CraterLevel);
 	stream.Serialize(TreeFlammability);
 	stream.Serialize(MissileSpeedVar);
@@ -2208,6 +2383,8 @@ void RulesClass::Serialize(SaveStreamClass & stream)
 	stream.Serialize(HoverBrake);
 	stream.Serialize(HoverDampen);
 	stream.Serialize(PlacementDelay);
+	stream.Serialize(AISharedQueues);
+	stream.Serialize(ProductionCategories);
 	stream.Serialize(ExplosiveVoxelDebris);
 	stream.Serialize(TireVoxelDebris);
 	stream.Serialize(ScrapVoxelDebris);
@@ -2216,7 +2393,9 @@ void RulesClass::Serialize(SaveStreamClass & stream)
 	stream.Serialize(RevealTriggerRadius);
 	stream.Serialize(IceCrackingWeight);
 	stream.Serialize(IceBreakingWeight);
+	stream.Serialize(ShipSinkingWeight);
 	stream.Serialize(IceCrackSounds);
+	stream.Serialize(IceBreakSounds);
 	stream.Serialize(CliffBackImpassability);
 	stream.Serialize(VeteranRatio);
 	stream.Serialize(VeteranCombat);
@@ -2226,6 +2405,7 @@ void RulesClass::Serialize(SaveStreamClass & stream)
 	stream.Serialize(VeteranROF);
 	stream.Serialize(VeteranCap);
 	stream.Serialize(CloakSound);
+	stream.Serialize(SinkingSound);
 	stream.Serialize(SellSound);
 	stream.Serialize(GameClosed);
 	stream.Serialize(IncomingMessage);
@@ -2311,6 +2491,8 @@ void RulesClass::Serialize(SaveStreamClass & stream)
 	stream.Serialize(GDIBaseDefenseCoefficient);
 	stream.Serialize(ComputerBaseDefenseResponse);
 	stream.Serialize(AIDetectDisguise);
+	stream.Serialize(FireSaleKeepThreshold);
+	stream.Serialize(FireSaleStructureWeight);
 	stream.Serialize(MaximumBaseDefenseValue);
 	stream.Serialize(BaseUnit);
 	stream.Serialize(HarvesterUnit);
@@ -2399,6 +2581,11 @@ void RulesClass::Serialize(SaveStreamClass & stream)
 	stream.Serialize(InfantryReserve);
 	stream.Serialize(InfantryBaseMult);
 	stream.Serialize(SoloCrateMoney);
+	stream.Serialize(CrateMoneyBonus);
+	stream.Serialize(IsArmorCrateStacking);
+	stream.Serialize(IsFirepowerCrateStacking);
+	stream.Serialize(IsArmorCrateStackingAdditive);
+	stream.Serialize(IsFirepowerCrateStackingAdditive);
 	stream.Serialize(TreeStrength);
 	stream.Serialize(UnitCrateType);
 	stream.Serialize(PatrolTime);
@@ -2441,8 +2628,11 @@ void RulesClass::Serialize(SaveStreamClass & stream)
 	stream.Serialize(IQHarvester);
 	stream.Serialize(IQSellBack);
 	stream.Serialize(AIBaseSpacing);
+	stream.Serialize(AINavalYardAdjacency);
+	stream.Serialize(AINavalYardMinimumWater);
 	stream.Serialize(SilverCrate);
 	stream.Serialize(WoodCrate);
+	stream.Serialize(WaterCrate);
 	stream.Serialize(CrateMinimum);
 	stream.Serialize(CrateMaximum);
 	stream.Serialize(LZScanRadius);
@@ -2479,7 +2669,6 @@ void RulesClass::Serialize(SaveStreamClass & stream)
 	stream.Serialize(AmbientLightChangeStep);
 	stream.Serialize(CrateTime);
 	stream.Serialize(TimerWarning);
-	stream.Serialize(TiberiumTransmogrify);
 	stream.Serialize(NukeTime);
 	stream.Serialize(EMPulseTime);
 	stream.Serialize(IonCannonTime);
@@ -2533,6 +2722,7 @@ void RulesClass::Serialize(SaveStreamClass & stream)
 	stream.Serialize(IsComputerParanoid);
 	stream.Serialize(IsCurleyShuffle);
 	stream.Serialize(IsMultiMCV);
+	stream.Serialize(IsRecheckPrerequisites);
 	stream.Serialize(IsBlendedFog);
 	stream.Serialize(IsCompEasyBonus);
 	stream.Serialize(IsFineDifficulty);
@@ -2569,6 +2759,611 @@ void RulesClass::Serialize(SaveStreamClass & stream)
 	stream.Serialize(PrerequisiteNodFactory);
 	stream.Serialize(EngineerCaptureLevel);
 	stream.Serialize(EngineerDamage);
+	stream.Serialize(UpgradeVeteranSound);
+	stream.Serialize(UpgradeEliteSound);
+	stream.Serialize(VoxUnitPromoted);
+	stream.Serialize(VeteranFlashTimer);
+	stream.Serialize(EliteFlashTimer);
+	stream.Serialize(ComesNearWaypointDistance);
+	stream.Serialize(IsCellTagsIgnoreStealth);
+	stream.Serialize(IsAIRepairBaseNodes);
+	stream.Serialize(Ground);
+	stream.Serialize(CratePowerups);
+	stream.Serialize(MissionControl);
+}
+
+
+namespace {
+	void Add_Type(CRCEngine & crc, AbstractTypeClass const * type)
+	{
+		if (type == nullptr) {
+			crc(-1);
+			return;
+		}
+		char const * const name = type->Name();
+		crc((int)std::strlen(name));
+		crc(name);
+	}
+
+	template<class T>
+	void Add_List(CRCEngine & crc, TypeList<T const *> const & list)
+	{
+		crc(list.Count());
+		for (int index = 0; index < list.Count(); index++) {
+			Add_Type(crc, list[index]);
+		}
+	}
+
+	void Add_List(CRCEngine & crc, TypeList<int> const & list)
+	{
+		crc(list.Count());
+		for (int index = 0; index < list.Count(); index++) {
+			crc(list[index]);
+		}
+	}
+
+	void Add_Difficulty(CRCEngine & crc, DifficultyClass const & difficulty)
+	{
+		crc(difficulty.FirepowerBias);
+		crc(difficulty.GroundspeedBias);
+		crc(difficulty.AirspeedBias);
+		crc(difficulty.ArmorBias);
+		crc(difficulty.ROFBias);
+		crc(difficulty.CostBias);
+		crc(difficulty.BuildSpeedBias);
+		crc(difficulty.RepairDelay);
+		crc(difficulty.BuildDelay);
+		crc(difficulty.IsBuildSlowdown);
+		crc(difficulty.IsWallDestroyer);
+		crc(difficulty.IsContentScan);
+	}
+
+	void Add_Ground(CRCEngine & crc, GroundType const & ground)
+	{
+		for (int speed = 0; speed < SPEED_COUNT; speed++) {
+			crc(ground.Cost[speed]);
+		}
+		crc(ground.Build);
+	}
+
+	void Add_Mission_Control(CRCEngine & crc, MissionControlClass const & control)
+	{
+		crc((int)control.Mission);
+		crc(control.IsNoThreat);
+		crc(control.IsZombie);
+		crc(control.IsRecruitable);
+		crc(control.IsParalyzed);
+		crc(control.IsRetaliate);
+		crc(control.IsScatter);
+		crc(control.Rate);
+		crc(control.AARate);
+	}
+}
+
+
+/// <summary>
+/// Adds the rule values that affect the simulation to a checksum, together with the
+/// terrain, crate, and mission tables the rules files fill in.
+/// </summary>
+/// <param name="crc">The checksum the values are added to.</param>
+/// <param name="checkpoints">When not null, receives the running checksum after each rules
+/// section, labeled with the section. A long section also gets one after about every 35
+/// values, labeled with the last member added before it.</param>
+void RulesClass::Compute_CRC(CRCEngine & crc, std::vector<StateHash::Checkpoint> * checkpoints) const
+{
+	auto checkpoint = [&](char const * label) {
+		if (checkpoints != nullptr) {
+			checkpoints->push_back({label, (unsigned int)crc()});
+		}
+	};
+
+	// Sound and speech choices are left out, since they only pick entries from the sound
+	// tables that SOUND.INI and EVA.INI build on each machine.
+	crc(MaxPlayers);
+	checkpoint("[Maximums]");
+	crc(JumpjetTurnRate);
+	crc(JumpjetSpeed);
+	crc(JumpjetClimb);
+	crc(JumpjetCruiseHeight);
+	crc(JumpjetAcceleration);
+	crc(JumpjetWobblesPerSecond);
+	crc(JumpjetWobbleDeviation);
+	crc(JumpjetCloakDetectionRadius);
+	checkpoint("[JumpjetControls]");
+	crc(MPMoney);
+	crc(MPMaxMoney);
+	crc(MPUnitCount);
+	crc(MPBuildLevel);
+	crc(IsMPBridgeDestruction);
+	crc(IsMPShadowGrow);
+	crc(IsMPBasesOn);
+	crc(IsMPTiberiumGrow);
+	crc(IsMPCrates);
+	crc(IsMPCaptureTheFlag);
+	crc(IsMPBuildOffAllyAnyStructure);
+	checkpoint("[MultiplayerDefaults]");
+	Add_List(crc, BuildConst);
+	Add_List(crc, BuildPower);
+	Add_List(crc, BuildRefinery);
+	Add_List(crc, BuildBarracks);
+	Add_List(crc, BuildTech);
+	Add_List(crc, BuildWeapons);
+	Add_List(crc, BuildDefense);
+	Add_List(crc, BuildPDefense);
+	Add_List(crc, BuildAA);
+	Add_List(crc, BuildHelipad);
+	Add_List(crc, BuildRadar);
+	Add_List(crc, ConcreteWalls);
+	Add_List(crc, NSGates);
+	Add_List(crc, EWGates);
+	crc(AttackInterval);
+	crc(AttackDelay);
+	crc(PatrolTime);
+	crc(RepairThreshhold);
+	crc(PathDelay);
+	crc(BlockagePathDelay);
+	crc(TiberiumShortScan);
+	crc(TiberiumLongScan);
+	crc(AutocreateTime);
+	crc(InfantryReserve);
+	crc(InfantryBaseMult);
+	crc(PowerSurplus);
+	crc(BaseSizeAdd);
+	crc(RefineryRatio);
+	checkpoint("[AI] through RefineryRatio");
+	crc(RefineryLimit);
+	crc(BarracksRatio);
+	crc(BarracksLimit);
+	crc(WarRatio);
+	crc(WarLimit);
+	crc(DefenseRatio);
+	crc(DefenseLimit);
+	crc(AARatio);
+	crc(AALimit);
+	crc(TeslaRatio);
+	crc(TeslaLimit);
+	crc(HelipadRatio);
+	crc(HelipadLimit);
+	crc(AirstripRatio);
+	crc(AirstripLimit);
+	crc(IsCompEasyBonus);
+	crc(IsComputerParanoid);
+	crc(PowerEmergencyFraction);
+	crc(AIBaseSpacing);
+	crc(AINavalYardAdjacency);
+	crc(AINavalYardMinimumWater);
+	crc(GDIWallDefense);
+	crc(GDIWallDefenseCoefficient);
+	crc(NodBaseDefenseCoefficient);
+	crc(GDIBaseDefenseCoefficient);
+	crc(MaximumBaseDefenseValue);
+	crc(ComputerBaseDefenseResponse);
+	crc(AIDetectDisguise);
+	crc(FireSaleKeepThreshold);
+	crc(FireSaleStructureWeight);
+	checkpoint("[AI]");
+	for (int i = 0; i < CRATE_COUNT; i++) {
+		crc(CratePowerups[i].Shares);
+	}
+	checkpoint("[Powerups] shares");
+	for (int i = 0; i < CRATE_COUNT; i++) {
+		crc((int)CratePowerups[i].Anim);
+	}
+	checkpoint("[Powerups] animations");
+	for (int i = 0; i < CRATE_COUNT; i++) {
+		crc(CratePowerups[i].Data);
+	}
+	checkpoint("[Powerups] data");
+	for (int i = 0; i < CRATE_COUNT; i++) {
+		crc(CratePowerups[i].IsWaterAllowed);
+	}
+	checkpoint("[Powerups] water");
+	for (int i = 0; i < LAND_COUNT; i++) {
+		Add_Ground(crc, Ground[i]);
+	}
+	checkpoint("land types");
+	crc(MaxIQ);
+	crc(IQSuperWeapons);
+	crc(IQProduction);
+	crc(IQGuardArea);
+	crc(IQRepairSell);
+	crc(IQCrush);
+	crc(IQScatter);
+	crc(IQContentScan);
+	crc(IQAircraft);
+	crc(IQHarvester);
+	crc(IQSellBack);
+	checkpoint("[IQ]");
+	Add_Type(crc, LargeVisceroid);
+	Add_Type(crc, SmallVisceroid);
+	crc(TiberiumHeal);
+	Add_List(crc, PrerequisitePower);
+	Add_List(crc, PrerequisiteFactory);
+	Add_List(crc, PrerequisiteBarracks);
+	Add_List(crc, PrerequisiteRadar);
+	Add_List(crc, PrerequisiteTech);
+	Add_List(crc, PrerequisiteGDIFactory);
+	Add_List(crc, PrerequisiteNodFactory);
+	crc(ZoomInFactor);
+	crc(IsRevealByHeight);
+	crc(IsShroudedSubteranneanMovesAllowed);
+	crc(AircraftFogReveal);
+	crc(MinLowPowerProductionSpeed);
+	crc(MultipleFactory);
+	crc(MultipleFactoryCap);
+	crc(CraterLevel);
+	crc(TreeFlammability);
+	crc(MissileROTVar);
+	crc(MissileSpeedVar);
+	Add_Type(crc, DropPodWeapon);
+	crc(DropPodHeight);
+	crc(DropPodSpeed);
+	crc(DropPodAngle);
+	crc(CrewEscape);
+	crc(TunnelSpeed);
+	crc(HoverDampen);
+	crc(HoverBob);
+	crc(HoverHeight);
+	crc(HoverBoost);
+	crc(HoverAcceleration);
+	crc(HoverBrake);
+	crc(VeteranRatio);
+	checkpoint("[General] through VeteranRatio");
+	crc(VeteranCombat);
+	crc(VeteranSpeed);
+	crc(VeteranSight);
+	crc(VeteranArmor);
+	crc(VeteranROF);
+	crc(VeteranCap);
+	Add_List(crc, ExplosiveVoxelDebris);
+	crc(BridgeVoxelMax);
+	Add_Type(crc, TireVoxelDebris);
+	Add_Type(crc, ScrapVoxelDebris);
+	crc(CloakingStages);
+	crc(IceCrackingWeight);
+	crc(IceBreakingWeight);
+	crc(ShipSinkingWeight);
+	crc((int)CliffBackImpassability);
+	crc(PlacementDelay);
+	for (bool shared : AISharedQueues) {
+		crc(shared);
+	}
+	crc(ProductionCategories.Count());
+	for (int category = PRODCAT_FIRST; category < ProductionCategories.Count(); category++) {
+		std::string_view const name = ProductionCategories.Name(ProdCategoryType(category));
+		crc(int(name.size()));
+		crc(name.data(), int(name.size()));
+	}
+	crc(TrackedUphill);
+	crc(TrackedDownhill);
+	crc(WheeledUphill);
+	crc(WheeledDownhill);
+	crc((int)WindDirection);
+	crc(CameraRange);
+	crc(FlightLevel);
+	Add_Type(crc, RepairBay);
+	Add_Type(crc, GDIGateOne);
+	Add_Type(crc, GDIGateTwo);
+	Add_Type(crc, NodGateOne);
+	Add_Type(crc, NodGateTwo);
+	Add_Type(crc, WallTower);
+	Add_Type(crc, GDIPowerPlant);
+	Add_Type(crc, GDIPowerTurbine);
+	Add_Type(crc, NodRegularPower);
+	Add_Type(crc, NodAdvancedPower);
+	Add_Type(crc, GDIFirestormGenerator);
+	Add_Type(crc, GDIHunterSeeker);
+	checkpoint("[General] through GDIHunterSeeker");
+	Add_Type(crc, NodHunterSeeker);
+	Add_List(crc, BaseUnit);
+	Add_List(crc, HarvesterUnit);
+	Add_List(crc, PadAircraft);
+	Add_Type(crc, Paratrooper);
+	Add_Type(crc, Disguise);
+	Add_Type(crc, Engineer);
+	Add_Type(crc, Technician);
+	Add_Type(crc, Pilot);
+	Add_Type(crc, Crew);
+	crc(IsCurleyShuffle);
+	crc(IsMultiMCV);
+	crc(IsRecheckPrerequisites);
+	crc(IsFineDifficulty);
+	Add_List(crc, TeamDelays);
+	Add_List(crc, AIHateDelays);
+	crc(AIAlternateProductionCreditCutoff);
+	crc(AIUseTurbineUpgradeChance);
+	crc(NodAIBuildsWalls);
+	crc(AIBuildsWalls);
+	Add_List(crc, FillEarliestTeamProbability);
+	Add_List(crc, MinimumAIDefensiveTeams);
+	Add_List(crc, MaximumAIDefensiveTeams);
+	Add_List(crc, TotalAITeamCap);
+	crc(UseMinDefenseRule);
+	crc(DissolveUnfilledTeamDelay);
+	Add_List(crc, MultiplayerAICreditMultipliers);
+	Add_List(crc, AIIonCannonConYardValue);
+	Add_List(crc, AIIonCannonWarFactoryValue);
+	Add_List(crc, AIIonCannonPowerValue);
+	Add_List(crc, AIIonCannonEngineerValue);
+	Add_List(crc, AIIonCannonThiefValue);
+	Add_List(crc, AIIonCannonHarvesterValue);
+	Add_List(crc, AIIonCannonMCVValue);
+	checkpoint("[General] through AIIonCannonMCVValue");
+	Add_List(crc, AIIonCannonAPCValue);
+	Add_List(crc, AIIonCannonBaseDefenseValue);
+	Add_List(crc, AIIonCannonPlugValue);
+	Add_List(crc, AIIonCannonHelipadValue);
+	Add_List(crc, AIIonCannonTempleValue);
+	crc(CloakDelay);
+	crc(GameSpeedBias);
+	crc(NervousBias);
+	crc(IsSeparate);
+	crc(BaseDefenseDelay);
+	crc(SuspendPriority);
+	crc(SuspendDelay);
+	crc(SurvivorFraction);
+	crc(SurvivorDivisor);
+	crc(ReloadRate);
+	crc(BuildupTime);
+	crc(HarvesterDumpRate);
+	crc(HarvesterLoadRate);
+	crc(BuildSpeedBias);
+	crc(DamageDelay);
+	crc(GrowthRate);
+	crc(RefundPercent);
+	crc(RepairPercent);
+	crc(RepairStep);
+	crc(IRepairStep);
+	crc(RepairRate);
+	crc(URepairRate);
+	crc(IRepairRate);
+	crc(SelfHealStep);
+	crc(SelfHealRate);
+	crc(SelfHealCap);
+	crc(StrayDistance);
+	crc(CloseEnoughDistance);
+	crc(IsBlendedFog);
+	checkpoint("[General] through IsBlendedFog");
+	crc(AttackingAircraftSightRange);
+	crc(LeptonsPerSightIncrease);
+	crc(LightningFrequency);
+	crc(LightningRandomness);
+	crc(LightningDamage);
+	crc(LightningDuration);
+	crc(LightningDeferment);
+	Add_Type(crc, IonStormWarhead);
+	crc(SpotlightMovementRadius);
+	crc(SpotlightLocationRadius);
+	crc(SpotlightSpeed);
+	crc(SpotlightAcceleration);
+	crc(SpotlightAngle);
+	crc(SpotlightRadius);
+	crc(RevealTriggerRadius);
+	crc(ChargeToDrainRatio);
+	crc(DamageToFirestormDamageCoefficient);
+	crc(WallBuildSpeedCoefficient);
+	crc(WorstLowPowerBuildRateCoefficient);
+	crc(BestLowPowerBuildRateCoefficient);
+	crc(ConditionYellowSparkingProbability);
+	crc(ConditionRedSparkingProbability);
+	crc(AITriggerSuccessWeightDelta);
+	crc(AITriggerFailureWeightDelta);
+	crc(AITriggerTrackRecordCoefficient);
+	crc(WeedCapacity);
+	crc(FlashFrameTime);
+	crc(RadarCombatFlashTime);
+	crc(RadarEventSpeed);
+	crc(RadarEventRotationSpeed);
+	Add_List(crc, RadarEventSuppressionDistances);
+	Add_List(crc, RadarEventVisibilityDurations);
+	Add_List(crc, RadarEventDurations);
+	crc(RadarEventMinRadius);
+	checkpoint("[General] through RadarEventMinRadius");
+	crc(RadarEventColorSpeed);
+	crc(HunterSeekerDetonateProximity);
+	crc(HunterSeekerDescendProximity);
+	crc(HunterSeekerDescentSpeed);
+	crc(HunterSeekerAscentSpeed);
+	crc(HunterSeekerEmergeSpeed);
+	crc(MyEffectivenessCoefficientDefault);
+	crc(TargetEffectivenessCoefficientDefault);
+	crc(TargetSpecialThreatCoefficientDefault);
+	crc(TargetStrengthCoefficientDefault);
+	crc(TargetDistanceCoefficientDefault);
+	crc(DumbMyEffectivenessCoefficient);
+	crc(DumbTargetEffectivenessCoefficient);
+	crc(DumbTargetSpecialThreatCoefficient);
+	crc(DumbTargetStrengthCoefficient);
+	crc(DumbTargetDistanceCoefficient);
+	crc(EnemyHouseThreatBonus);
+	crc(VeinholeMonsterStrength);
+	crc(MaxVeinholeGrowth);
+	crc(VeinholeGrowthRate);
+	crc(VeinholeShrinkRate);
+	crc(VeinDamage);
+	Add_Type(crc, VeinholeTypeClass);
+	crc(MaximumQueuedObjects);
+	crc(MaxWaypointPathLength);
+	crc(TreeStrength);
+	crc(DropPodInfantryMinimum);
+	crc(DropPodInfantryMaximum);
+	crc(EngineerCaptureLevel);
+	crc(EngineerDamage);
+	crc((int)TalkBubbleTime);
+	crc(ComesNearWaypointDistance);
+	crc(IsCellTagsIgnoreStealth);
+	crc(IsAIRepairBaseNodes);
+	checkpoint("[General]");
+	for (int i = 0; i < MISSION_COUNT; i++) {
+		Add_Mission_Control(crc, MissionControl[i]);
+	}
+	checkpoint("missions");
+	for (int i = 0; i < DIFF_COUNT; i++) {
+		Add_Difficulty(crc, Diff[i]);
+	}
+	checkpoint("difficulty levels");
+	crc(IsFreeMCV);
+	Add_Type(crc, WoodCrateImg);
+	Add_Type(crc, CrateImg);
+	Add_Type(crc, WaterCrateImg);
+	crc(CrateMinimum);
+	crc(CrateMaximum);
+	crc(CrateRadius);
+	crc(CrateTime);
+	Add_Type(crc, UnitCrateType);
+	crc(SoloCrateMoney);
+	crc(CrateMoneyBonus);
+	crc(IsArmorCrateStacking);
+	crc(IsFirepowerCrateStacking);
+	crc(IsArmorCrateStackingAdditive);
+	crc(IsFirepowerCrateStackingAdditive);
+	crc((int)SilverCrate);
+	crc((int)WoodCrate);
+	crc((int)WaterCrate);
+	checkpoint("[CrateRules]");
+	crc(AmmoCrateDamage);
+	crc(IonCannonDamage);
+	crc(RailgunDamageRadius);
+	crc(TiberiumExplosionDamage);
+	crc(TiberiumStrength);
+	Add_List(crc, Scorches);
+	Add_List(crc, Scorches1);
+	Add_List(crc, Scorches2);
+	Add_List(crc, Scorches3);
+	Add_List(crc, Scorches4);
+	Add_List(crc, Craters);
+	Add_List(crc, SplashList);
+	Add_Type(crc, FlameDamage);
+	Add_Type(crc, FlameDamage2);
+	Add_Type(crc, C4Warhead);
+	Add_Type(crc, IonCannonWarhead);
+	Add_Type(crc, FirestormWarhead);
+	Add_Type(crc, VeinholeWarhead);
+	Add_Type(crc, DefaultFirestormExplosionSystem);
+	Add_Type(crc, DefaultLargeGreySmokeSystem);
+	Add_Type(crc, DefaultSmallGreySmokeSystem);
+	Add_Type(crc, DefaultSparkSystem);
+	Add_Type(crc, DefaultLargeRedSmokeSystem);
+	Add_Type(crc, DefaultSmallRedSmokeSystem);
+	Add_Type(crc, DefaultDebrisSmokeSystem);
+	Add_Type(crc, DefaultFireStreamSystem);
+	Add_Type(crc, DefaultTestParticleSystem);
+	Add_Type(crc, DefaultRepairParticleSystem);
+	crc(IsBerzerkAllowed);
+	crc(TurboBoost);
+	crc(AtomDamage);
+	crc(BallisticScatter);
+	crc(BridgeStrength);
+	crc(C4Delay);
+	crc(CrushDistance);
+	crc(ExplosionSpread);
+	crc(SupressRadius);
+	crc(HomingScatter);
+	crc(MaxDamage);
+	crc(MinDamage);
+	crc(IsExplosiveHarvester);
+	crc(IsAutoCrush);
+	crc(IsSmartDefense);
+	crc(IsScatter);
+	crc(IsTreeTarget);
+	crc((int)Incoming);
+	crc(CollapseChance);
+	checkpoint("[CombatDamage]");
+	Add_Type(crc, UnloadingHarvester);
+	crc((int)PoseDir);
+	Add_Type(crc, DropPodPuff);
+	crc(WaypointAnimationSpeed);
+	Add_Type(crc, BarrelExplode);
+	Add_List(crc, BarrelDebris);
+	Add_Type(crc, BarrelParticle);
+	Add_Type(crc, Wake);
+	Add_Type(crc, FlamingInfantry);
+	Add_Type(crc, VeinAttack);
+	Add_List(crc, DropPod);
+	Add_Type(crc, Dig);
+	Add_Type(crc, IonBlast);
+	Add_Type(crc, IonBeam);
+	Add_Type(crc, InfantryExplode);
+	Add_Type(crc, AtmosphereEntry);
+	crc(IsShroudGrow);
+	crc(ScrollMultiplier);
+	crc(ShakeScreen);
+	Add_List(crc, TreeFire);
+	Add_List(crc, DeadBodies);
+	Add_List(crc, MetallicDebris);
+	Add_List(crc, BridgeExplosions);
+	Add_List(crc, OnFire);
+	Add_Type(crc, Smoke1);
+	Add_Type(crc, Smoke2);
+	Add_Type(crc, FirestormActiveAnim);
+	Add_Type(crc, FirestormIdleAnim);
+	Add_Type(crc, FirestormAirAnim);
+	Add_Type(crc, FirestormGroundAnim);
+	Add_Type(crc, MoveFlash);
+	Add_Type(crc, Parachute);
+	checkpoint("[AudioVisual] through Parachute");
+	Add_Type(crc, BombParachute);
+	Add_Type(crc, SmallFire);
+	Add_Type(crc, LargeFire);
+	crc(IsAllyReveal);
+	crc(ConditionGreen);
+	crc(ConditionRed);
+	crc(ConditionYellow);
+	crc(DropZoneRadius);
+	Add_Type(crc, FlareAnim);
+	crc(IsHealthBar);
+	crc(Gravity);
+	crc(RandomAnimateTime);
+	crc(MessageDelay);
+	crc(MovieTime);
+	crc(IsNamed);
+	crc(SavourDelay);
+	crc(ShroudRate);
+	crc(FogRate);
+	crc(VeinGrowthRate);
+	crc(IceGrowthRate);
+	crc(IceSolidifyDelay);
+	crc(AmbientLightChangeRate);
+	crc(AmbientLightChangeStep);
+	crc(SpeakDelay);
+	crc(TimerWarning);
+	crc(ExtraUnitLight);
+	crc(ExtraInfantryLight);
+	crc(ExtraAircraftLight);
+	Add_Type(crc, EMPulseSparkles);
+	Add_Type(crc, WebbedInfantry);
+	crc(VeteranFlashTimer);
+	crc(EliteFlashTimer);
+	checkpoint("[AudioVisual]");
+	Add_List(crc, HSBuilding);
+	Add_Type(crc, NukeWarhead);
+	Add_Type(crc, NukeProjectile);
+	Add_Type(crc, NukeDown);
+	Add_Type(crc, EMPulseWarhead);
+	Add_Type(crc, EMPulseProjectile);
+	checkpoint("[SpecialWeapons]");
+	// No rules key sets the values below.
+	crc(LZScanRadius);
+	crc(QuakeDamagePercent);
+	crc(QuakeChance);
+	crc(NukeTime);
+	crc(EMPulseTime);
+	crc(IonCannonTime);
+	crc(FirestormTime);
+	crc(IsMPAIPlayers);
+	checkpoint("values without a key");
+}
+
+
+namespace {
+	// A rules list may name the same type more than once.
+	template<class T>
+	void Delete_Every(TypeList<T const *> & list, AbstractClass const * target)
+	{
+		T const * const entry = static_cast<T const *>(target);
+		while (list.Delete(entry)) {
+		}
+	}
 }
 
 
@@ -2802,54 +3597,64 @@ void RulesClass::Detach(AbstractClass const * target, bool all)
 	if (target == WebbedInfantry) {
 		WebbedInfantry = NULL;
 	}
+	if (target == WoodCrateImg) {
+		WoodCrateImg = NULL;
+	}
+	if (target == CrateImg) {
+		CrateImg = NULL;
+	}
+	if (target == WaterCrateImg) {
+		WaterCrateImg = NULL;
+	}
 
-	BarrelDebris.Delete((VoxelAnimTypeClass const *)target);
+	Delete_Every(BarrelDebris, target);
+	Delete_Every(ExplosiveVoxelDebris, target);
 
-	OnFire.Delete((AnimTypeClass const *)target);
+	Delete_Every(OnFire, target);
 
-	TreeFire.Delete((AnimTypeClass const *)target);
+	Delete_Every(TreeFire, target);
 
-	SplashList.Delete((AnimTypeClass const *)target);
+	Delete_Every(SplashList, target);
 
-	Scorches.Delete((SmudgeTypeClass const *)target);
-	Scorches1.Delete((SmudgeTypeClass const *)target);
-	Scorches2.Delete((SmudgeTypeClass const *)target);
-	Scorches3.Delete((SmudgeTypeClass const *)target);
-	Scorches4.Delete((SmudgeTypeClass const *)target);
+	Delete_Every(Scorches, target);
+	Delete_Every(Scorches1, target);
+	Delete_Every(Scorches2, target);
+	Delete_Every(Scorches3, target);
+	Delete_Every(Scorches4, target);
 
-	Craters.Delete((SmudgeTypeClass const *)target);
+	Delete_Every(Craters, target);
 
-	HarvesterUnit.Delete((UnitTypeClass const *)target);
-	BaseUnit.Delete((UnitTypeClass const *)target);
+	Delete_Every(HarvesterUnit, target);
+	Delete_Every(BaseUnit, target);
 
-	BuildConst.Delete((BuildingTypeClass const *)target);
-	BuildPower.Delete((BuildingTypeClass const *)target);
-	BuildRefinery.Delete((BuildingTypeClass const *)target);
-	BuildBarracks.Delete((BuildingTypeClass const *)target);
-	BuildTech.Delete((BuildingTypeClass const *)target);
-	BuildWeapons.Delete((BuildingTypeClass const *)target);
-	BuildDefense.Delete((BuildingTypeClass const *)target);
-	BuildPDefense.Delete((BuildingTypeClass const *)target);
-	BuildAA.Delete((BuildingTypeClass const *)target);
-	BuildHelipad.Delete((BuildingTypeClass const *)target);
-	BuildRadar.Delete((BuildingTypeClass const *)target);
+	Delete_Every(BuildConst, target);
+	Delete_Every(BuildPower, target);
+	Delete_Every(BuildRefinery, target);
+	Delete_Every(BuildBarracks, target);
+	Delete_Every(BuildTech, target);
+	Delete_Every(BuildWeapons, target);
+	Delete_Every(BuildDefense, target);
+	Delete_Every(BuildPDefense, target);
+	Delete_Every(BuildAA, target);
+	Delete_Every(BuildHelipad, target);
+	Delete_Every(BuildRadar, target);
 
-	ConcreteWalls.Delete((BuildingTypeClass const *)target);
+	Delete_Every(ConcreteWalls, target);
 
-	NSGates.Delete((BuildingTypeClass const *)target);
-	EWGates.Delete((BuildingTypeClass const *)target);
+	Delete_Every(NSGates, target);
+	Delete_Every(EWGates, target);
 
-	PadAircraft.Delete((AircraftTypeClass const *)target);
+	Delete_Every(PadAircraft, target);
 
-	DeadBodies.Delete((AnimTypeClass const *)target);
+	Delete_Every(DeadBodies, target);
 
-	DropPod.Delete((AnimTypeClass const *)target);
+	Delete_Every(DropPod, target);
 
-	MetallicDebris.Delete((AnimTypeClass const *)target);
+	Delete_Every(MetallicDebris, target);
 
-	BridgeExplosions.Delete((AnimTypeClass const *)target);
+	Delete_Every(BridgeExplosions, target);
 
-	HSBuilding.Delete((BuildingTypeClass const *)target);
+	Delete_Every(HSBuilding, target);
 }
 
 
@@ -2880,6 +3685,10 @@ bool RulesClass::Objects(CCINIClass const & ini)
 	// Every country has named its side by now, so the sides read their own sections last.
 	for (int side = 0; side < Sides.Count(); side++) {
 		Sides[side]->Read_INI(ini);
+	}
+
+	for (int armor = ARMOR_FIRST; armor < ArmorTypes.Count(); armor++) {
+		ArmorTypes[armor]->Read_INI(ini);
 	}
 
 	/*
@@ -2956,6 +3765,10 @@ bool RulesClass::Objects(CCINIClass const & ini)
 		VoxelAnimTypes[vindex]->Read_INI(ini);
 	}
 
+	for (int tibindex = 0; tibindex < Tiberiums.Count(); tibindex++) {
+		Tiberiums[tibindex]->Read_INI(ini);
+	}
+
 	/*
 	**	Fetch the mission control values.
 	*/
@@ -2972,7 +3785,9 @@ bool RulesClass::Objects(CCINIClass const & ini)
 /// Fetches the identifying checksum of the main rule file.
 /// This routine is used when comparing rule versions between machines, so that a
 /// multiplayer game can be refused when the players are not running the same rules. The
-/// Firestorm rule file is folded into the result whenever that addon is enabled.
+/// Firestorm rule file is folded into the result whenever that addon is enabled, and each
+/// multiplayer rule file whenever it supplied a section. An absent file has to leave the
+/// result alone, because an empty database still hashes to a value of its own.
 /// </summary>
 /// <returns>Returns with the unique ID of the rules currently in force.</returns>
 int RulesClass::Get_Rule_Unique_ID(void)
@@ -2980,6 +3795,12 @@ int RulesClass::Get_Rule_Unique_ID(void)
 	int id = RuleINI->Get_Unique_ID();
 	if (Addon_Enabled(ADDON_FIRESTORM)) {
 		id += FSRuleINI.Get_Unique_ID();
+	}
+	if (MPRuleINI.Section_Count() > 0) {
+		id += MPRuleINI.Get_Unique_ID();
+	}
+	if (Addon_Enabled(ADDON_FIRESTORM) && FSMPRuleINI.Section_Count() > 0) {
+		id += FSMPRuleINI.Get_Unique_ID();
 	}
 	return(id);
 }
@@ -2996,7 +3817,7 @@ int RulesClass::Get_Art_Unique_ID(void)
 {
 	int id = ArtINI.Get_Unique_ID();
 	if (Addon_Enabled(ADDON_FIRESTORM) == true) {
-		CCFileClass artfs("ARTFS.INI");
+		CCFileClass artfs(DeploymentConfig.ArtExpansionFile.c_str());
 		if (artfs.Is_Available() == true) {
 			CCINIClass artfsini;
 			artfsini.Load(artfs, false);
@@ -3033,6 +3854,6 @@ int RulesClass::Get_AI_Unique_ID(void)
 void RulesClass::Load_Art_INI(void)
 {
 	ArtINI.Clear();
-	CCFileClass art("ART.INI");
+	CCFileClass art(DeploymentConfig.ArtFile.c_str());
 	ArtINI.Load(art, false);
 }

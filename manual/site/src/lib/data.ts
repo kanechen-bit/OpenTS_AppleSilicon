@@ -49,7 +49,7 @@ export interface LifecycleTarget extends EntityReference<LifecycleEntityType> {
 }
 export interface ReleaseRecord {
 	version: string;
-	status: 'development' | 'released';
+	status: 'development' | 'candidate' | 'released';
 	date?: string;
 }
 
@@ -348,6 +348,7 @@ export interface TriggerParameter {
 
 interface RawTriggerRecord {
 	id: string;
+	engine_id?: string;
 	index: number;
 	editor_name?: string | null;
 	editor_description?: string | null;

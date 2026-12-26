@@ -1,24 +1,31 @@
 ---
 title: Crates
-summary: "Scatters pickup crates over the map and gives a single result from the crate table to the infantryman or vehicle that walks, drives or hovers onto one."
+summary: "Places pickup crates on the map and gives one result to the infantry or vehicle that collects each crate."
 category: maps-scenarios
 keys:
+  - ArmorCrateStacks
+  - ArmorCrateStacksAdditively
   - CarriesCrate
   - Crate
   - CrateGoodie
   - CrateImg
   - CrateMaximum
   - CrateMinimum
+  - CrateMoneyBonus
   - CrateRadius
   - CrateRegen
   - CrateTrigger
   - Crates
+  - FirepowerCrateStacks
+  - FirepowerCrateStacksAdditively
   - HealCrateSound
   - SilverCrate
   - SoloCrateMoney
   - TrainCrate
   - TruckCrate
   - UnitCrateType
+  - WaterCrate
+  - WaterCrateImg
   - WoodCrate
   - WoodCrateImg
 related:
@@ -40,70 +47,87 @@ related:
     id: TACTION_TOGGLE_TRAIN_CARGO
 ---
 
-A crate is an overlay, not an object. Any OverlayType carrying [`Crate=yes`](/keys/crate/) counts as one. [`WoodCrateImg`](/keys/woodcrateimg/) names the overlay the engine places, and `WoodCrateImg` and [`CrateImg`](/keys/crateimg/) together name the two it recognizes as its own. Whether crates appear at all, how a result is chosen, and whether a collected crate is replaced all turn on whether the match is a campaign.
+A crate is an overlay. Any OverlayType with [`Crate=yes`](/keys/crate/) is collected as a crate. Crates the engine places itself use the overlay type named by [`WoodCrateImg`](/keys/woodcrateimg/), except that a random crate on water uses [`WaterCrateImg`](/keys/watercrateimg/) when it is set. In a campaign, these two settings and [`CrateImg`](/keys/crateimg/) also decide which result a crate gives.
+
+Outside a campaign, the engine places random crates, draws each crate's result from weighted shares, and replaces crates as they expire or are collected. A campaign does none of this: its crates come only from the map and from destroyed vehicles, and each gives a fixed result.
 
 ## Placing crates
 
 ### At scenario start
 
-Random placement runs once, at the end of scenario setup, and only outside a campaign. Its count is the larger of [`CrateMinimum`](/keys/crateminimum/) and the number of human players the match was set up with, clamped down to [`CrateMaximum`](/keys/cratemaximum/). Network game setup is the only path that records that player count.
+Outside a campaign, when crates are enabled for the match, random crates are placed once as the scenario finishes loading. The number placed is the larger of [`CrateMinimum`](/keys/crateminimum/) and the number of human players, capped at [`CrateMaximum`](/keys/cratemaximum/). Both keys belong in `[CrateRules]` in `rules.ini`.
 
-Each of those crates goes through the placement search below, and each one that succeeds takes a tracking slot. There are 256 slots. A placement request that finds every slot occupied places nothing, so 256 is the ceiling on tracked crates regardless of `CrateMaximum`.
+Network games and spawned matches record the number of human players. A skirmish started from the game's menus does not, so it places `CrateMinimum` crates. A network game played earlier in the same session can leave a larger count behind.
+
+Each random crate occupies one of 256 tracking slots until it is collected or expires. When all 256 slots are in use, no further random crate is placed, whatever `CrateMaximum` says.
 
 ### Crates drawn into a map
 
-A map's overlay layer can carry crates, and they survive only in a campaign. Outside one, every crate found in the overlay layer is discarded as the map is read. Cells outside the playfield are dropped for all overlays alike.
+A map can draw crates in its overlay layer. They appear in every match, including campaigns and matches with crates switched off. As with every other overlay, a crate drawn outside the playfield is dropped.
 
-A crate kept this way is placed while the scenario is still loading, which suppresses the legality test described below: it lands exactly where the map author drew it, on any ground that is flat or carries one of the four standard ramps — the slopes that fall away toward one of the map's four directions with two of the cell's corners raised. The corner, steep and double ramp shapes lie outside that set, and no crate is placed on one however it arrives. A kept crate is also never registered in a tracking slot, so no timer is ever attached to it and nothing expires it. It stays where it was drawn until something collects it.
+A drawn crate appears exactly where it was drawn, whatever occupies the cell or its terrain type. The only exception is the slope: a crate appears only on flat ground or on one of the four standard ramps. A standard ramp slopes toward one of the four map directions and has two of the cell's corners raised. Corner, steep and double-ramp slopes never hold a crate, however it arrives.
+
+A drawn crate takes no tracking slot, so it never expires. It stays on the map until something collects it.
 
 ### Where a random crate can land
 
-Each placement attempt draws a uniformly random cell from the map rectangle — the upright square of cells that encloses the playfield — and applies no legality test to that draw at all. Up to 1000 attempts run before the request is abandoned. An attempt then proceeds as follows.
+Placing a random crate makes up to 1000 attempts. Each attempt draws a random cell anywhere on the map, including the border outside the playable area, then goes through these steps:
 
-1. The cell must lie inside the playable area. A cell outside it fails the attempt outright, and the next attempt draws again.
-2. While the cell already carries an overlay of any kind, a fresh random cell is drawn and moved to a nearby cell passable to tracked movement, chosen from the candidates around it rather than the closest one. Tiberium, veins, walls, bridges, and an existing crate all force that redraw, and because the redraw starts from a new random cell it does not stay near the rejected one.
-3. The overlay is created at the surviving cell — always the one named by `WoodCrateImg`. `CrateImg` is never placed by the engine; it exists for map authors and for the campaign result lookup.
-4. The overlay draws itself into the cell on **all of**, in this order:
+1. If the cell lies outside the playable area, the attempt fails and the next attempt draws a new cell.
+2. If the cell holds an overlay, the engine draws a fresh random cell, then takes a nearby cell that is unoccupied, lies in the playable area and can be crossed by tracked vehicles. It repeats this until the cell has no overlay or has one that allows a crate. The new cell is not near the rejected one.
+3. If the cell's land type is `Water` and [`WaterCrateImg`](/keys/watercrateimg/) names no overlay, the crate moves to one of the closest cells that is unoccupied, has no overlay, lies in the playable area and can be crossed by tracked vehicles. If no such cell lies within 31 cells, the attempt fails and the next attempt draws a new cell.
+4. The engine creates the crate overlay on that cell: the `WaterCrateImg` overlay on a `Water` cell, and the `WoodCrateImg` overlay on any other cell. It never places `CrateImg`, unless one of those two settings names the same overlay.
+5. The crate appears only if the cell passes **all of** these tests, in this order:
 
-   - the cell is flat or carries one of the four standard ramps;
-   - it holds no infantry, vehicle, building or landed aircraft;
-   - it carries no wall;
-   - its land type is passable to tracked movement;
-   - the overlay already in the cell, if there is one, is not of a priority type.
+   - the cell is flat or has one of the four standard ramps;
+   - it holds no infantry, vehicle, building, landed aircraft, or terrain object such as a tree;
+   - it has no wall;
+   - tracked vehicles can cross its land type, or, for a `WaterCrateImg` crate on a `Water` cell, the `Float` speed type can;
+   - the overlay already in the cell, if there is one, does not set [`Overrides=yes`](/keys/overrides/).
 
-   The wall term and the priority term cannot decide anything here. Step 2 has already redrawn away from every cell that carries an overlay of any kind, so the cell arriving at step 4 carries none at all, wall or otherwise.
+In step 2, an overlay allows a crate only when its type sets [`BuildableOver=yes`](/keys/buildableover/), it is not a wall, and the cell's land type is passable to the `Foot` or the `Float` speed type. Any other overlay forces a redraw, including Tiberium, veins, walls, bridges and an existing crate. A crate placed on such a cell replaces the overlay, unless the overlay also sets `Overrides=yes`, in which case step 5 rejects the cell.
 
-:::caution[A rejected cell still consumes a crate]
-Step 4 is the only test of terrain and occupancy on the path a crate normally takes, it runs inside the overlay rather than in the placement routine, and its failure is not reported back. The tracking slot records the location and starts its timer regardless, so the attempt counts as a success while no crate appears anywhere on the map. That slot later expires and rolls a replacement in the ordinary way. This is also why no engine-placed crate lands on water: water is not passable to tracked movement, so a crate rolled onto it is silently dropped. A crate the map author drew there survives, because a map's own crates skip this test.
+The wall test in step 5 never fails, because step 2 always moves away from a wall.
+
+:::caution[A rejected cell still uses up a crate]
+If the cell fails a step 5 test, no crate appears, but the placement still counts as a success. The tracking slot and lifetime timer start as usual, so the match has one crate fewer until that timer expires and a replacement is placed elsewhere.
+
+A crate moved off water in step 3 can still be rejected this way when its new cell is not flat or a standard ramp. A ship on a water cell rejects a `WaterCrateImg` crate the same way. A crate drawn into the map on water stays, because drawn crates skip these tests.
 :::
 
 ### How long a crate lasts
 
-A tracked crate's lifetime is drawn at placement, uniformly, between half of [`CrateRegen`](/keys/crateregen/) minutes and twice it. With the engine default of `10` a crate lives between 5 and 20 minutes; at `CrateRegen=3` it lives between 1.5 and 6 minutes.
+A random crate's lifetime is chosen when it is placed. It is a random time between half of [`CrateRegen`](/keys/crateregen/) and twice `CrateRegen`, in minutes of game time. The shipped rules set `CrateRegen=3`, so a crate lasts between 1.5 and 6 minutes. With `CrateRegen=10`, it lasts between 5 and 20 minutes.
 
-:::caution[CrateRegen is the bottom of the range, not the period]
-A crate lasts somewhere between half `CrateRegen` and twice it, so the setting is the lower quarter-point of the range rather than its middle, and the average life is a quarter longer than the figure written. Raising it stretches both ends at once.
+:::note[CrateRegen is not the average lifetime]
+The average lifetime is 1.25 times `CrateRegen`. Raising `CrateRegen` lengthens both the shortest and the longest lifetime.
 :::
 
-Outside a campaign, and while crates are enabled for the match, every logic frame sweeps the tracking slots. An expired slot has its crate removed and a fresh random crate placed. Collecting a crate also places a replacement when both the match option and [`Crates`](/keys/crates/) in the rules are enabled.
+Outside a campaign, while crates are enabled for the match, a crate that reaches the end of its lifetime is removed and a new random crate is placed.
 
-:::caution[The rules can still suppress pickup replacements]
-`Crates=yes` seeds the match setting that the game setup screen then overwrites, so the two can end up opposed. With `Crates=no` in the rules and crates switched on for the match, collected crates are not replaced although the expiry sweep keeps working. Switching crates off for the match suppresses both replacement paths whatever the rules say.
+Collecting a crate also places a new random crate, outside a campaign, when crates are enabled for the match and [`Crates`](/keys/crates/) in `[MultiplayerDefaults]` is `yes`. This applies to every collected crate, including one drawn into the map or dropped by a vehicle.
+
+:::caution[Crates=no in the rules still stops pickup replacements]
+In `rules.ini`, `Crates` in `[MultiplayerDefaults]` only sets the starting state of the match's crate option, which the match setup then overwrites. With `Crates=no` in the rules and crates switched on for the match, collected crates are not replaced, but expired crates still are. Switching crates off for the match stops both kinds of replacement, whatever the rules say.
+
+A map's `[MultiplayerDefaults]` section does not change the match option. `Crates=no` there also stops pickup replacements.
 :::
 
 ### Crates dropped by destroyed vehicles
 
-A destroyed vehicle of a [`CarriesCrate=yes`](/keys/carriescrate/) type drops a wood crate on a nearby cell that lies inside the playable area, is passable to tracked movement, and carries no overlay. The scenario decides whether the drop happens at all: an [`IsTrain=yes`](/keys/istrain/) type is gated on [`TrainCrate`](/keys/traincrate/) and every other type on [`TruckCrate`](/keys/truckcrate/). The [Toggle Train Cargo](/mapping/actions/taction-toggle-train-cargo/) trigger action flips the train setting mid-mission.
+A destroyed vehicle whose type sets [`CarriesCrate=yes`](/keys/carriescrate/) can drop a `WoodCrateImg` crate. The crate lands on a nearby cell in the playable area that is unoccupied, has no overlay, and can be crossed by tracked vehicles. If no such cell is found, nothing drops.
 
-A crate dropped this way takes no tracking slot, so like a map-authored crate it never expires.
+The map's `[Basic]` section decides whether drops happen. A type with [`IsTrain=yes`](/keys/istrain/) drops a crate only when [`TrainCrate`](/keys/traincrate/) is enabled, and every other type only when [`TruckCrate`](/keys/truckcrate/) is enabled. The [Toggle Train Cargo](/mapping/actions/taction-toggle-train-cargo/) trigger action changes the train setting during a mission.
+
+A dropped crate takes no tracking slot, so, like a crate drawn into the map, it never expires.
 
 ## Collecting a crate
 
-A crate is collected as infantry, a walker, a hovercraft or a driven vehicle commits to entering its cell — the walking, mech, hovering and driving locomotors, and no others. Nothing else reaches that check: an infantryman on a jump jet crosses the cell without collecting, so does an aircraft in flight, and a building never moves onto one at all.
+Infantry, walkers, hovercraft and driven vehicles collect a crate when they move into its cell. These are the walking, mech, hovering and driving locomotors. Objects with any other locomotor never collect a crate: jump-jet infantry and flying aircraft pass over the cell, and buildings never move onto one.
 
-Collection applies no test of its own against the map's regions, so a crate standing anywhere in the playfield can be picked up, the map's border included. Every path the engine puts a crate down on is confined to the playable area, so the only crate ever standing in the border is one a map author drew there.
+A crate can be collected anywhere its collector can move. A crate on water is collected by whichever of these objects can move onto its cell, such as a ship, a hovercraft or an amphibious vehicle. Crates placed by the engine always lie inside the playable area, so any crate in the map border was drawn there by the map.
 
-Whether the collector reaches the cell at all is settled earlier, by the movement test for its kind, and that test reads two things: whether the collector's house is played by a human, and whether the match is a campaign. The table gives every combination, with the passive-house override on the last row. What it shows is that outside a campaign the two kinds part company — computer vehicles drive onto crates that computer infantry refuse to walk onto.
+Some objects refuse to enter a crate's cell at all. The table shows which, by whether a human plays the object's house and whether the match is a campaign:
 
 | The collector | In a campaign | Outside a campaign |
 | --- | --- | --- |
@@ -111,69 +135,90 @@ Whether the collector reaches the cell at all is settled earlier, by the movemen
 | Infantry of a human-played house | Enters and collects | Enters and collects |
 | A vehicle of a house that is not human-played | Refuses the cell | Enters and collects |
 | Infantry of a house that is not human-played | Refuses the cell | Refuses the cell |
-| Anything owned by a house of a [`MultiplayPassive=yes`](/keys/multiplaypassive/) country | Nothing is overridden; read the row for its kind | Whatever reached the cell passes over the crate and collects nothing |
 
-The passive override is applied inside the collection routine, once the collector is already on the cell, so it changes nothing for a kind the row above turned back. Outside a campaign that leaves a passive house's vehicles driving over crates they cannot pick up, while its infantry never reach one.
+Outside a campaign, a house whose country sets [`MultiplayPassive=yes`](/keys/multiplaypassive/) never collects a crate. Its vehicles still drive over crates, leaving them in place, and its infantry refuse crate cells as the table shows. In a campaign, `MultiplayPassive` does not affect crates.
 
 ### Springing the crate trigger
 
-When the overlay type also carries [`CrateTrigger=yes`](/keys/cratetrigger/), collection springs [Pickup Crate](/mapping/events/tevent-pickup-crate/) on the collector's own tag before anything else happens. If that trigger destroys the collector, the crate is left in place and no result is chosen. Collection also raises a scenario flag that the next logic pass turns into [Pickup Crate (any)](/mapping/events/tevent-pickup-crate-any/) for every general trigger, then clears.
+When the overlay type sets [`CrateTrigger=yes`](/keys/cratetrigger/), collecting the crate fires two trigger events:
+
+- [Pickup Crate](/mapping/events/tevent-pickup-crate/) springs on the collector's tag, if it has one, before the result is chosen. If that trigger destroys the collector, the crate stays on the map, gives no result, and Pickup Crate (any) does not fire.
+- [Pickup Crate (any)](/mapping/events/tevent-pickup-crate-any/) fires on the next game frame.
+
+Crates without `CrateTrigger=yes` fire neither event.
 
 ## The `[Powerups]` section
 
-This section carries the vocabulary every draw and conversion below is written in. Anyone already writing `[Powerups]` rows can skip to [choosing the result](#choosing-the-result).
+`[Powerups]` gives each crate result a share of the random draw, an animation, and one number that the result's effect uses. The entry names are the result tokens on the [crate result](/reference/enums/crate/) page, and [Crate powerups](/formats/powerups/) owns the syntax. If you already write `[Powerups]` entries, skip to [choosing the result](#choosing-the-result).
 
-`[Powerups]` gives each result a share, a result animation, and one number. Its entry names are the result tokens listed on the [crate result](/reference/enums/crate/) page, and each value is a comma list of `Share,Anim,Data`. The animation accepts `<none>`; an AnimType name the rules do not register resolves to no animation rather than failing. The third field is optional and may be written as a percentage, in which case it is divided by 100.
+Each value is a comma list of `Share,Anim,Data`. The animation can be `<none>` or `none`; an AnimType name the rules do not register also gives no animation. The third field is optional. Written with a percent sign, it is divided by 100: `Armor=33,ARMOR,50%` stores `0.5`.
+
+An entry can also use the Red Alert 2 layout `Share,Anim,Water,Data`, where `Water` is `yes` or `no` and the number moves to the fourth field. This page calls the number the third field in either layout. Only a result whose entry has `yes` in the water field is [allowed on water](#outside-a-campaign); every Tiberian Sun entry, which has no water field, is not. [Crate powerups](/formats/powerups/#the-water-field) explains how the two layouts are told apart.
 
 ```ini title="rules.ini"
 [Powerups]
-Money=55,MONEY,2000     ; share 55, plays the MONEY animation, pays 2000 credits before the bonus
+Money=55,MONEY,2000     ; share 55, plays the MONEY animation, pays at least 2000 credits
 Armor=33,ARMOR,2        ; share 33, plays ARMOR, halves incoming damage inside the radius
 Explosion=38,<none>,500 ; share 38, no animation, 500 raw damage per blast
 Veteran=15,VETERAN,1    ; share 15, plays VETERAN, one promotion step per object
 ```
 
-:::danger[A partial Powerups section erases every result it omits]
-Each entry is read against a hard-coded fallback of `0,NONE` rather than against the value already in force. As soon as any loaded rules layer or map contains a `[Powerups]` section, every result that section does not list has its share set to `0` and its animation cleared; only the third field survives. Listing four results does not adjust four results, it disables the other fifteen. If the surviving shares total zero the draw comes out as 0 or 1: a 0 lands on the first entry and pays money, while a 1 walks past the last entry and reads one position beyond the result tables.
+:::caution[List every result you want to keep]
+A `[Powerups]` section in any rules file or map sets every result it omits to a share of `0` with no animation, not allowed on water. Only the omitted result's third field keeps its value. The four rows above are an example, not the shipped section: on their own they would disable the other fifteen results.
+:::
+
+:::danger[Keep the total share above zero]
+If every share is `0`, about half of the crates collected outside a campaign read past the end of the result list, which can crash the game. The other half pay money.
 :::
 
 ## Choosing the result
 
 ### In a campaign
 
-Campaign selection is fixed, with no weighted draw and no substitution beyond the `Squad` rewrite below. The money figure is preloaded from [`SoloCrateMoney`](/keys/solocratemoney/), and two tests then run in order: an overlay matching `CrateImg` selects [`SilverCrate`](/keys/silvercrate/), and an overlay matching `WoodCrateImg` selects [`WoodCrate`](/keys/woodcrate/). A crate overlay that matches neither setting yields the money result. No replacement crate is placed.
+In a campaign, a crate's result depends only on its overlay type, and the shares in `[Powerups]` are ignored. The overlay is tested in this order:
 
-:::caution[Pointing both image settings at one overlay hides SilverCrate]
-The two tests are sequential rather than exclusive, and the `WoodCrateImg` test runs second, so when both settings name the same OverlayType the wood result always overwrites the silver one and `SilverCrate` can never take effect. The shipped rules do exactly this: `WoodCrateImg` and `CrateImg` both name `CRATE`, the only overlay type that declares `Crate=yes`. Reaching `SilverCrate` requires a second OverlayType of its own with `Crate=yes`, drawn into the map and named by `CrateImg` alone.
+1. An overlay matching `CrateImg` gives the [`SilverCrate`](/keys/silvercrate/) result.
+2. An overlay matching `WoodCrateImg` gives the [`WoodCrate`](/keys/woodcrate/) result, replacing the result from step 1.
+3. An overlay matching `WaterCrateImg` gives the [`WaterCrate`](/keys/watercrate/) result, replacing the result from steps 1 and 2.
+4. Any other crate overlay gives money.
+
+The `[Powerups]` water field does not apply in a campaign, so a campaign crate on water gives its overlay's result.
+
+A campaign crate that is collected is not replaced. A `Squad` result becomes money, as described under [results without effect](#settings-and-results-without-effect).
+
+:::caution[Give SilverCrate its own overlay type]
+When `WoodCrateImg` and `CrateImg` name the same overlay type, step 2 always overrides step 1, so every crate gives the `WoodCrate` result and `SilverCrate` never applies. The shipped rules name `CRATE` for both, and `CRATE` is the only overlay type with `Crate=yes`. To use `SilverCrate`, add a second OverlayType with `Crate=yes`, name it in `CrateImg` only, and draw it into the map.
+
+For the same reason, name an overlay in `WaterCrateImg` that neither other setting names. Otherwise every crate of that overlay gives the `WaterCrate` result.
 :::
 
 ### Outside a campaign
 
-Every result's share is summed, a number is drawn between 1 and that total, and the results are walked in their fixed order until the running total reaches the draw. Shares are absolute weights against that running total rather than percentages, so raising one entry lowers the odds of every other entry. The sum is recomputed from the live values on each collection.
+Outside a campaign, the result is drawn at random, weighted by the shares in `[Powerups]`. Each result's chance is its share divided by the total of all shares, so raising one share lowers the chance of every other result.
 
-An override then replaces the draw outright. The collector's house takes the unit result, whatever was drawn, on all of:
+The drawn result is then replaced by a free MCV, delivered through the `Unit` result, when the collector's house meets **all of** these conditions:
 
 - it owns no buildings;
 - it has more than 1500 credits available;
 - it owns no vehicle of any [`BaseUnit`](/keys/baseunit/) type;
 - bases are enabled for the match.
 
-The override raises the flag that later turns that vehicle into an MCV, but it runs before the conversions below rather than after them, so a house holding more than 50 vehicles has the unit result turned straight back into money and never reaches the MCV the flag was raised for.
-
-Six results are then converted to money. Five convert only when the collector would gain nothing from them; the sixth converts every time:
+Six results are then converted to money. The conversions run after the MCV override, so a house with more than 50 vehicles receives money in place of its free MCV.
 
 | Drawn result | Converted to money when |
 | --- | --- |
 | `Unit` | the collector's house owns more than 50 vehicles |
-| `Squad` | always — its infantry test is overtaken by an unconditional rewrite |
-| `Armor` | the collector's own armor multiplier has already been changed |
-| `Speed` | the collector's own speed multiplier has already been changed, or the collector is an aircraft |
-| `Firepower` | the collector's own firepower multiplier has already been changed, or the collector has no primary weapon |
+| `Squad` | always, in campaigns too |
+| `Armor` | the collector's armor multiplier was already changed by an earlier crate, unless [`ArmorCrateStacks=yes`](/keys/armorcratestacks/) |
+| `Speed` | the collector's speed multiplier was already changed |
+| `Firepower` | the collector's firepower multiplier was already changed, unless [`FirepowerCrateStacks=yes`](/keys/firepowercratestacks/); or the collector has no primary weapon |
 | `Cloak` | the collector can already cloak |
 
-:::caution[The conversions read only the collector]
-`Armor`, `Speed`, `Firepower`, and `Cloak` all reach past the collector to the objects inside [`CrateRadius`](/keys/crateradius/) when they run, but the conversion above inspects the collector alone. A single already-boosted vehicle turns a firepower crate into money while a dozen un-boosted friendlies stand inside the radius.
+:::caution[The conversions check only the collector]
+`Armor`, `Speed`, `Firepower` and `Cloak` affect every object inside [`CrateRadius`](/keys/crateradius/), but the conversion checks only the collector. With `FirepowerCrateStacks` disabled, a firepower crate collected by an already-boosted vehicle becomes money even when a dozen unboosted vehicles stand inside the radius.
 :::
+
+A crate whose cell has the `Water` land type then gives money in place of any result whose `[Powerups]` entry does not set the water field to `yes`. The check applies to every crate on water, whichever overlay it uses, and runs after the MCV override and the conversions, so a free MCV becomes money on water unless the `Unit` entry allows water. With the shipped `[Powerups]` section, which has no water field, every crate collected on water outside a campaign pays money.
 
 ## What each result does
 
@@ -181,84 +226,118 @@ The third field of a result's `[Powerups]` row is the only per-result number the
 
 | Result | What the third field sets |
 | --- | --- |
-| `Money` | Credits paid, before a random bonus of up to 900 |
-| `Unit` | Credits paid when no vehicle can be placed |
+| `Money` | The minimum credits paid outside a campaign; a random bonus of up to [`CrateMoneyBonus`](/keys/cratemoneybonus/) is added |
+| `Unit` | The minimum credits paid outside a campaign when the vehicle cannot be placed |
 | `Explosion` | Raw damage of the direct hit on the collector and of each of the five blasts |
 | `Napalm` | Raw damage of the direct hit on the collector and of the blast |
 | `Gas` | Raw damage applied to each of the nine cells |
 | `Veteran` | How many promotion steps each object takes |
-| `Armor` | The armor multiplier |
+| `Armor` | The armor factor or additive amount |
 | `Speed` | The speed multiplier |
-| `Firepower` | The firepower multiplier |
+| `Firepower` | The firepower factor or additive amount |
 | Every other result | Not read |
 
 ### Money and free units
 
-Outside a campaign the money result pays a random figure between the third field and that figure plus 900 credits, inclusive. In a campaign it pays `SoloCrateMoney` instead, and a campaign whose `SoloCrateMoney` is `0` falls back to the random range. Campaign credits go to the house the local player commands whenever the collecting object belongs to a house the player drives, rather than to that collecting house.
+Outside a campaign, a money crate pays a random amount between the `Money` row's third field and that figure plus [`CrateMoneyBonus`](/keys/cratemoneybonus/) credits, inclusive. In a campaign it pays [`SoloCrateMoney`](/keys/solocratemoney/) instead. If `SoloCrateMoney` is `0`, a campaign crate uses the random range.
 
-The unit result picks a vehicle type in this order:
+In a campaign, money from a crate collected by any house the local player controls goes to the player's house, not to the collecting house.
 
-1. the first `BaseUnit` entry the country the house acts as may own, or entry 0 when it may own none, when the MCV override above fired;
-2. otherwise the first [`HarvesterUnit`](/keys/harvesterunit/) entry the country the house acts as may own, or entry 0 when it may own none, when the house owns a structure of any [`BuildRefinery`](/keys/buildrefinery/) type and no vehicle of any `HarvesterUnit` type;
-3. [`UnitCrateType`](/keys/unitcratetype/), whenever it names a type;
-4. otherwise a random UnitType, redrawn until one satisfies **all of**, in this order:
+The unit result chooses a vehicle type in these steps. A later step can replace an earlier choice. Steps 1 and 2 use the house's preferred entry of a list: the first entry that the country the house acts as may own, or the list's first entry if that country may own none.
 
-   - it is [`CrateGoodie=yes`](/keys/crategoodie/);
-   - it is ownable by the country the collector's house acts as;
+1. If the MCV override applied, the house's preferred `BaseUnit` entry.
+2. If no type is chosen yet, and the house owns a structure of any [`BuildRefinery`](/keys/buildrefinery/) type but no vehicle of any [`HarvesterUnit`](/keys/harvesterunit/) type: the house's preferred `HarvesterUnit` entry.
+3. If [`UnitCrateType`](/keys/unitcratetype/) names a type, that type, replacing any earlier choice.
+4. If no type is chosen yet, a random vehicle type that meets **all of** these conditions:
+
+   - it sets [`CrateGoodie=yes`](/keys/crategoodie/);
+   - the country the collector's house acts as may own it;
    - **Any of:** bases are enabled for the match, or it is not a `BaseUnit` type.
 
-   When no UnitType satisfies all three, nothing is handed out and the crate pays money instead.
+If no vehicle type meets the step 4 conditions, the crate gives nothing: no vehicle and no money. It still plays the `Unit` row's animation.
 
-:::caution[UnitCrateType cancels both rescues]
-Step 3 overwrites whatever steps 1 and 2 chose, so naming a type there suppresses the free MCV given to a house that has lost its base and the free harvester given to a house that has lost its last one. Leaving `UnitCrateType=none` is what keeps both rescues reachable.
+:::caution[UnitCrateType replaces the MCV and harvester rescues]
+Leave `UnitCrateType` unset to keep both rescues. A type named in `UnitCrateType` replaces the free MCV given to a house that has lost its base, and the free harvester given to a house that has lost its last one.
 :::
 
-The chosen vehicle is created for the collector's house in [limbo](/glossary/#limbo) and then taken out of it onto the crate cell, or onto a nearby cell its own speed type can occupy. Either success refuses the collector entry into the crate's cell, so the collector stops short of it. If neither placement succeeds the vehicle never leaves limbo: it is deleted and money is paid instead, and outside a campaign that figure is drawn from the `Unit` row's third field rather than the `Money` row's.
+The vehicle appears on the crate's cell or on a nearby cell it can occupy. Either way, the collector stops short of the crate's cell.
+
+If the vehicle cannot be placed in either location, the crate pays money instead. Outside a campaign, the amount is drawn from the `Unit` row's third field up to `CrateMoneyBonus` credits more, not from the `Money` row.
 
 ### Results that sweep a radius
 
-`Cloak`, `Veteran`, `Armor`, `Speed`, and `Firepower` all sweep the ground layer and apply themselves to objects within [`CrateRadius`](/keys/crateradius/) of the center of the crate's cell. The cloak result marks each object as able to cloak, which [cloaking and detection](/systems/cloaking/) then acts on; the veterancy result steps each object up the [promotion ladder](/systems/veterancy/#promotion-without-kills) as many times as its third field says. None of the five tests ownership, so objects of every house inside the circle are affected alongside the collector's own.
+`Cloak`, `Veteran`, `Armor`, `Speed` and `Firepower` affect objects on the ground within [`CrateRadius`](/keys/crateradius/) of the center of the crate's cell. None of them checks ownership, so enemy and neutral objects inside the radius are affected along with the collector's side.
 
-The armor multiplier divides incoming damage while the speed and firepower multipliers multiply their quantities directly. All three store the third field as written: an armor value of `2` halves ordinary incoming damage, while `0.5` doubles it.
+- `Cloak` makes each object able to cloak, which [cloaking and detection](/systems/cloaking/) then acts on.
+- `Veteran` promotes each object whose type sets `Trainable=yes`, as many steps as its third field says, stopping at [`VeteranCap`](/keys/veterancap/). [Promotion without kills](/systems/veterancy/#promotion-without-kills) describes the steps.
+- `Armor`, `Speed` and `Firepower` each set a multiplier on the affected objects.
 
-The armor sweep changes only an object whose armor multiplier is exactly `1`. An object an earlier armor crate has already boosted is therefore left as it is, and a collector whose armor multiplier has already changed can convert the whole result to money before this sweep runs.
+[`ArmorCrateStacks=yes`](/keys/armorcratestacks/) allows armor upgrades for objects whose armor multiplier is no longer `1`. [`FirepowerCrateStacks=yes`](/keys/firepowercratestacks/) does the same for firepower. `Speed` always requires a speed multiplier of exactly `1` and also skips buildings and aircraft.
 
-:::caution[An armor value of zero leaves a zero divisor]
-The armor value is not clamped. Ordinary positive damage divides by the stored multiplier, so do not set the `Armor` row's third field to `0`.
+Speed always multiplies the current speed multiplier by its third field. [`ArmorCrateStacksAdditively`](/keys/armorcratestacksadditively/) and [`FirepowerCrateStacksAdditively`](/keys/firepowercratestacksadditively/) choose the calculation for their result:
+
+- At `no`, `new multiplier = current multiplier × third field`.
+- At `yes`, `new multiplier = current multiplier + third field`.
+
+This calculation applies to the first pickup too. The added amount is the third field as written: `0.5` adds `0.5`. The additive settings do not change the recipient checks or the [conversions to money](#outside-a-campaign).
+
+For example, these armor settings take an object's multiplier from `1` to `1.5`, then `2`, then `2.5` after three armor crates. Keep the rest of your `[Powerups]` entries alongside the example so other results remain in the draw.
+
+```ini title="rules.ini"
+[CrateRules]
+ArmorCrateStacks=yes
+ArmorCrateStacksAdditively=yes
+
+[Powerups]
+Armor=33,ARMOR,0.5
+```
+
+An additive upgrade is skipped for an object if the new multiplier is not finite or is `0` or less. That object keeps its multiplier and does not trigger an upgrade EVA line. The crate is still consumed, and rejecting an upgrade does not suppress its configured animation. Zero and negative amounts are allowed when the resulting multiplier stays finite and above `0`. This check applies only to additive upgrades.
+
+Incoming damage is divided by the armor multiplier. Movement uses the speed multiplier, and firepower scales weapon damage. An armor multiplier of `2` halves ordinary incoming damage, and `0.5` doubles it.
+
+:::caution[Keep multiplicative Armor above zero]
+When `ArmorCrateStacksAdditively` is disabled, the `Armor` row's third field is not clamped. A value of `0` makes damage to every affected object divide by zero.
 :::
 
 ### Results that reach the whole map
 
-The heal result restores every object belonging to the collector's house to its maximum strength, wherever it stands. It applies no distance test at all, so `CrateRadius` has no bearing on it and the reach is the whole house rather than the crate's surroundings. [`HealCrateSound`](/keys/healcratesound/) plays at the collector when the collector belongs to the local player.
+`HealBase` restores every object of the collector's house that is on the map to maximum strength. `CrateRadius` does not limit it. Passengers inside a transport are not healed. [`HealCrateSound`](/keys/healcratesound/) plays at the collector when the collector belongs to the local player.
 
-The darkness result reshrouds the whole map, and the reveal result reveals it, both only when the collecting house is the one controlled from the local machine. Repeated reveal results call the same reveal operation and leave an already revealed map revealed; darkness is the only crate result that restores shroud. A crate of either kind collected by a computer house is consumed and plays its animation without changing anyone's vision.
+`Darkness` covers the whole map in shroud again, and `Reveal` reveals the whole map. Both act for the player who controls the collecting house, including, in a campaign, a house the scenario marks [`PlayerControl=yes`](/keys/playercontrol/). Collected by any other house, either crate is used up and plays its animation without changing anyone's vision.
 
-The missile result grants the collector's house a [one-time superweapon](/systems/superweapons/#one-shot-at-a-time), which is where the lookup that chooses it is covered. A house that already holds that weapon gains nothing at all, and the sidebar button appears only when the collector belongs to the local player.
+`Darkness` is the only crate result that restores shroud.
+
+The `ICBM` result grants the collector's house a [one-time superweapon](/systems/superweapons/#one-shot-at-a-time); that section explains which weapon it is. A house that already holds that weapon gains nothing. The sidebar button appears only when the collector belongs to the local player.
 
 ### Damaging results
 
-The explosion result damages the collector directly with the [`C4Warhead`](/keys/c4warhead/) warhead, then creates five blasts of the same damage and warhead scattered within two cells of the crate, each with its own explosion animation, lighting flash, and chain reaction.
+`Explosion` damages the collector with the [`C4Warhead`](/keys/c4warhead/) warhead. It then sets off five blasts of the same damage and warhead at random points within two cells of the crate. Each blast has its own explosion animation and lighting flash, and can set off chain reactions.
 
-The napalm result damages the collector with the [`FlameDamage`](/keys/flamedamage/) warhead and applies the same damage as a blast at the midpoint between the crate's cell and the collector, where it also creates an animation. That animation is fixed in the engine and picked by position rather than by name — it is whichever animation the rules register first — so nothing in `[Powerups]` reaches it.
+`Napalm` damages the collector with the [`FlameDamage`](/keys/flamedamage/) warhead. It then sets off a blast of the same damage halfway between the crate's cell and the collector. The blast plays the first AnimType the rules register, whatever its name, and `[Powerups]` cannot change it.
 
-The gas result applies its damage with the hard-coded `GAS` warhead to the crate's cell and to all eight neighbors, with no source recorded and chain reactions suppressed. Rules that register no warhead named `GAS` make the result do nothing rather than fail.
+`Gas` applies its damage with the warhead named `GAS` to the crate's cell and each of its eight neighbors. The damage has no attacker, so its kills earn no one experience, and it sets off no chain reactions. If the rules define no warhead named `GAS`, the result does nothing.
 
 ### Tiberium
 
-The Tiberium result places one growth stage of a randomly drawn registered [Tiberium](/systems/tiberium/) type on the crate's cell, then between 10 and 20 more scattered within three cells of it. A draw landing on the Tiberium type at index 1 is redirected to the type at index 0, so index 1 never arrives by crate and its share of the draw falls to index 0 instead. A cell already holding that Tiberium gains a stage instead, and any other cell that cannot take it is left as it is.
+`Tiberium` places one growth stage of a random [Tiberium](/systems/tiberium/) type on the crate's cell, and at 10 to 20 random points within three cells of it. Two points can land on the same cell. A point that lands on a cell already holding that Tiberium grows it one stage. A cell that cannot take it is left unchanged.
+
+The type is drawn from the registered Tiberium types, except that a draw of the second entry in `[Tiberiums]` becomes the first entry. The second type therefore never comes from a crate, and the first type is twice as likely as each of the others.
 
 ## Settings and results without effect
 
-Three result tokens have no result handler at all: `Invulnerability`, `IonStorm`, and `Pod`. Drawing one still consumes the crate and still plays that row's animation; nothing else happens. `Pod` shares its name with the [Drop Pods](/systems/drop-pods/) superweapon but has no connection to it.
+Three result tokens have no effect: `Invulnerability`, `IonStorm` and `Pod`. Drawing one uses up the crate and plays that row's animation; nothing else happens. `Pod` shares its name with the [Drop Pods](/systems/drop-pods/) superweapon but has no connection to it.
 
-`Squad` is rewritten to the money result immediately before the result runs, so its own handler is unreachable and its share behaves as extra weight on money. The payout in that case comes from the `Money` row's third field.
+`Squad` always becomes money before its effect runs, so its share acts as extra weight on money. The payout uses the `Money` row's third field.
 
-[`FreeMCV`](/keys/freemcv/) is parsed from `[CrateRules]` and never read again. The free-MCV override it names is applied unconditionally, so the setting cannot switch it on or off.
+[`FreeMCV`](/keys/freemcv/) is read from `[CrateRules]` but has no effect. The [free MCV override](#outside-a-campaign) applies whenever its conditions hold, whatever `FreeMCV` says.
 
 ## What a crate leaves behind
 
-The result animation named by the second `[Powerups]` field is created at the center of the crate's cell, raised slightly off the ground. It is chosen from the result that actually ran, so a converted crate plays the animation of what it was converted into — a wasted firepower crate plays the money animation. A unit result that successfully places its vehicle returns before this step, so a unit crate plays an animation only when the vehicle could not be created.
+The result's animation, named by the second `[Powerups]` field, plays slightly above the center of the crate's cell. It comes from the result that actually ran, so a converted crate plays the animation of what it became: a wasted firepower crate plays the money animation. A unit crate whose vehicle is placed plays no animation.
 
-`Armor`, `Speed`, and `Firepower` each speak one EVA line per crate, and only when at least one affected object belongs to a locally controlled house.
+`Armor`, `Speed` and `Firepower` each play one EVA line per crate, and only when at least one affected object belongs to the local player.
 
-An object whose armor or firepower multiplier is above 1, or an infantryman, vehicle or aircraft whose speed multiplier is, draws a different selection bracket. That bracket is the only lasting on-map sign of the three multiplier crates — a veterancy crate shows its promotion insignia and a cloak crate shows itself by cloaking — and it is not shown on every object: buildings and [`IsCoreDefender=yes`](/keys/iscoredefender/) vehicles draw a pip bar instead of a bracket and so never carry it.
+When selected, an object whose armor or firepower multiplier is above 1 shows a different selection bracket. So does an infantry unit or vehicle whose speed multiplier is above 1. That bracket is the only lasting sign of the three multiplier crates. Buildings and [`IsCoreDefender=yes`](/keys/iscoredefender/) vehicles show a pip bar in place of a bracket, so they never show it.
+
+A veterancy crate's effect shows as the rank insignia, and a cloak crate's effect shows when the object cloaks.

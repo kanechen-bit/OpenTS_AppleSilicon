@@ -7,17 +7,13 @@
  * See LICENSE.md for applicable additional terms and warranty disclaimers.
  ******************************************************************************/
 
-#define INCLUDE_COM
 #include "always.h"
 
 #include "campaign.h"
 
 #include "ccini.h"
-#include "crc.h"
 #include "globals.h"
-#include "savestream.h"
 #include "sun.h"
-#include "tracker.h"
 #include "vector.h"
 
 #include <cassert>
@@ -25,12 +21,12 @@
 
 /// <summary>
 /// Creates a campaign and adds it to the campaign list.
-/// The campaign starts out with the display description borrowed from its given
-/// name; the rules will normally supply a proper one later.
+/// The campaign starts out with its name as the display description; the rules will
+/// normally supply a proper one later.
 /// </summary>
 /// <param name="name">The name of the campaign as it appears in the rules.</param>
 CampaignClass::CampaignClass(char const * name) :
-	BASECLASS(name),
+	IniName(name),
 	CDNumber(-1),
 	FinalMovie(VQ_NONE),
 	RequiredAddon(0)
@@ -38,18 +34,15 @@ CampaignClass::CampaignClass(char const * name) :
 	Campaigns.Add(this);
 
 	ScenarioName[0] = '\0';
-	strcpy(Description, GivenName);
+	strcpy(Description, IniName);
 }
 
 
 /// <summary>
-/// Destroys this campaign and removes it from the game.
-/// Any object still pointing at this campaign is detached from it before the
-/// campaign leaves the master campaign list.
+/// Destroys this campaign and removes it from the campaign list.
 /// </summary>
 CampaignClass::~CampaignClass(void)
 {
-	Detach_This_From_All(this, true);
 	Campaigns.Delete(this);
 }
 
@@ -82,7 +75,7 @@ CampaignType CampaignClass::From_Name(char const * name)
 /// <returns>bool; Was the campaign found and read?</returns>
 bool CampaignClass::Read_INI(CCINIClass const & ini)
 {
-	if (BASECLASS::Read_INI(ini)) {
+	if (ini.Section_Present(IniName)) {
 		CDNumber = ini.Get_Int(IniName, "CD", CDNumber);
 		FinalMovie = ini.Get_VQType(IniName, "FinalMovie", FinalMovie);
 		ini.Get_String(IniName, "Scenario", ScenarioName, ScenarioName, sizeof(ScenarioName));
@@ -123,62 +116,4 @@ void Read_Battle_INI(CCINIClass const & ini)
 
 		campaign->Read_INI(ini);
 	}
-}
-
-
-/// <summary>
-/// Fetches the class identifier of this object.
-/// This routine is required of every persistent object so that the save game loader
-/// can recognize what to construct when the object is read back.
-/// </summary>
-/// <param name="retval">Pointer to the identifier to fill in.</param>
-/// <returns>Returns with S_OK, or E_POINTER if no destination was supplied.</returns>
-HRESULT STDMETHODCALLTYPE CampaignClass::GetClassID(CLSID * retval)
-{
-	if (retval == NULL) return(E_POINTER);
-	*retval = CLSID_CampaignClass;
-	return(S_OK);
-}
-
-
-/// <summary>
-/// Submits this campaign to the CRC engine.
-/// This routine is used by the multiplayer sync check to prove that every machine
-/// is playing with the same campaign data.
-/// </summary>
-void CampaignClass::Compute_CRC(CRCEngine & crc) const
-{
-	BASECLASS::Compute_CRC(crc);
-
-	crc(CDNumber);
-	crc(ScenarioName);
-	crc(FinalMovie);
-	crc(Description);
-	crc(RequiredAddon);
-}
-
-
-/// <summary>
-/// Lists the members this campaign carries.
-/// </summary>
-/// <param name="stream">The stream carrying the members.</param>
-void CampaignClass::Serialize(SaveStreamClass & stream)
-{
-	BASECLASS::Serialize(stream);
-
-	stream.Serialize(CDNumber);
-	stream.Serialize(ScenarioName);
-	stream.Serialize(FinalMovie);
-	stream.Serialize(Description);
-	stream.Serialize(RequiredAddon);
-}
-
-
-/// <summary>
-/// Fetches the RTTI identifier of this object.
-/// </summary>
-/// <returns>Returns with RTTI_CAMPAIGN.</returns>
-RTTIType CampaignClass::Fetch_RTTI(void) const
-{
-	return(RTTI_CAMPAIGN);
 }

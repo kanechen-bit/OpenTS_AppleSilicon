@@ -8,6 +8,6 @@ when_omitted:
   value: "no"
 ---
 
-The name promises that the animation pins itself to whatever unit is standing where it appears, which is how an impact explosion would ride the vehicle it went off on. Nothing reads the flag.
+The name suggests that the animation attaches itself to the object standing where it appears, so that an explosion would ride along with the vehicle it hit.
 
-Whether an animation ends up pinned to an object is settled by the code that creates it — a parachute pinned to what it is lowering, the fire an object catches when it takes damage, the sparks an EM pulse leaves on what it disabled — and never by the animation's own type.
+An animation is attached to an object only when the code that creates it attaches it, whatever its type says. For example, a parachute is attached to the object it lowers, a fire is attached to the object that caught fire, and the sparks of an EMP are attached to the object they disabled.

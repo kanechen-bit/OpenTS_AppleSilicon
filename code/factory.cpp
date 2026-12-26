@@ -47,7 +47,6 @@
  *   FactoryClass::~FactoryClass -- Default destructor for factory objects.                    *
  * - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
 
-#define INCLUDE_COM
 #include "always.h"
 
 #include "factory.h"
@@ -64,6 +63,7 @@
 #include "swizzle.h"
 #include "tracker.h"
 #include "voc.h"
+#include "vox.h"
 
 #include "super.hh"
 
@@ -186,6 +186,11 @@ void FactoryClass::AI(void)
 					Set_Rate(0);
 					House->Spend_Money(Balance);
 					Balance = 0;
+
+					// The player's own house releases the object in this same frame, before the sidebar could announce it.
+					if (Object != NULL && Object->RTTI != RTTI_BUILDING && House == PlayerPtr && House->Is_Human_Player()) {
+						Speak(VOX_UNIT_READY);
+					}
 				}
 			}
 		}
@@ -437,7 +442,7 @@ bool FactoryClass::Abandon(void)
 			**	Refund all money expended so far, back to the owner of the object under construction.
 			*/
 			int money = Object->Class_Of()->Cost_Of(Object->House);
-			House->Refund_Money(money - Balance);
+			House->Refund_Money(money - Balance, INCOME_REFUND_PRODUCTION);
 			Balance = 0;
 		}
 		if (SpecialItem) {
@@ -453,18 +458,7 @@ bool FactoryClass::Abandon(void)
 		IsDifferent = true;
 
 		if ( !House->Is_Human_Player()) {
-			if (Object->RTTI == RTTI_INFANTRY) {
-				House->BuildInfantry = INFANTRY_NONE;
-			}
-			if (Object->RTTI == RTTI_UNIT) {
-				House->BuildUnit = UNIT_NONE;
-			}
-			if (Object->RTTI == RTTI_AIRCRAFT) {
-				House->BuildAircraft = AIRCRAFT_NONE;
-			}
-			if (Object->RTTI == RTTI_BUILDING) {
-				House->BuildStructure = STRUCT_NONE;
-			}
+			House->Production.Clear_Choice(Object->Techno_Type_Class()->Production_Queue());
 		}
 
 		/*
@@ -632,17 +626,9 @@ bool FactoryClass::Completed(void)
 }
 
 
-/// <summary>
-/// Fetches the class identifier for a factory.
-/// This routine is part of the persistence interface. The save game loader uses the
-/// identifier to know what kind of object to create before handing it the stream.
-/// </summary>
-/// <returns>Returns with S_OK, or E_POINTER if no return location was supplied.</returns>
-HRESULT STDMETHODCALLTYPE FactoryClass::GetClassID(CLSID * retval)
+ClassID FactoryClass::Class_ID(void) const
 {
-	if (retval == NULL) return(E_POINTER);
-	*retval = CLSID_FactoryClass;
-	return(S_OK);
+	return(ClassID_FactoryClass);
 }
 
 
@@ -677,15 +663,20 @@ void FactoryClass::Compute_CRC(CRCEngine &crc) const
 {
 	BASECLASS::Compute_CRC(crc);
 
-	crc(IsSuspended);
-	crc(IsDifferent);
+	crc(QueuedObjects.Count());
+	for (int i = 0; i < QueuedObjects.Count(); i++) {
+		crc(QueuedObjects[i]->Fetch_ID());
+	}
+	if (Object != NULL) crc(Object->Fetch_ID());
 	crc(Balance);
 	crc(OriginalBalance);
-
-	if (Object != NULL) crc(Object->Fetch_ID());
 	crc(SpecialItem);
-
 	crc(House->Fetch_ID());
+	crc(Fetch_Stage());
+	crc(Fetch_Rate());
+	crc(Fetch_Step());
+	crc(IsSuspended);
+	crc(IsOnHold);
 }
 
 

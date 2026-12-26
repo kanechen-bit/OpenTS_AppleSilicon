@@ -14,18 +14,6 @@
 #include <stddef.h>
 #include <string.h>
 
-#if defined(__clang__)
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Wshorten-64-to-32"
-// OpenTS 64-bit port note: every -Wshorten-64-to-32 site in this translation
-// unit was individually reviewed. All values are bounded by the VQA format -
-// frame counts fit in int, image strides are bufwidth*4, and file offsets/sizes
-// are < 2 GB - and the single pointer-difference offset is self-correcting under
-// the codebase's consistent (int)(long)pointer truncation. No value can exceed
-// INT_MAX / 2^32, so the implicit conversions are lossless. See
-// OpenTS-Phase0-64bit-Audit.md, "VQALib codec triage".
-#endif
-
 typedef signed char int8_t;
 typedef signed short int16_t;
 typedef signed int int32_t;
@@ -2269,6 +2257,6 @@ void __cdecl UnVQ2_C0_4x2_KEY(uint8_t * codebook, uint8_t * pointers, uint8_t * 
 		}
 	}
 }
-#if defined(__clang__)
-#pragma clang diagnostic pop
-#endif
+
+
+

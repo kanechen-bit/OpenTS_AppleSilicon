@@ -26,7 +26,3 @@ void Play_Ingame_Movie(VQType vq);
 void Pause_Ingame_Movie(bool pause);
 void Stop_Ingame_Movie(void);
 bool Has_Ingame_Movies(void);
-
-// Temporary diagnostic probe for campaign video playback (GDI intro issue). Writes to
-// /tmp/opents_movie.log. Remove once the playback path is confirmed working.
-void Movie_Diag(char const * fmt, ...);

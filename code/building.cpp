@@ -102,7 +102,6 @@
  *   BuildingClass::~BuildingClass -- Destructor for building type objects.                    *
  * - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
 
-#define INCLUDE_COM
 #include "always.h"
 
 #include "building.h"
@@ -115,6 +114,7 @@
 #include "_surface.h"
 #include "_tactica.h"
 #include "aircraft.h"
+#include "airctype.h"
 #include "anim.h"
 #include "animtype.h"
 #include "blight.h"
@@ -124,13 +124,18 @@
 #include "bullettype.h"
 #include "ccrand.h"
 #include "cell.h"
+#include "classids.h"
 #include "combat.h"
 #include "conquer.h"
+#include "ctrlgroup.h"
 #include "dbgprint.h"
+#include "depthshape.h"
+#include "detmath.h"
 #include "draw.h"
 #include "drive.h"
 #include "dsurface.h"
 #include "event.h"
+#include "exitring.h"
 #include "factory.h"
 #include "fog.h"
 #include "globals.h"
@@ -138,7 +143,6 @@
 #include "house.h"
 #include "houstype.h"
 #include "iloco.h"
-#include "ilocos.h"
 #include "incdec.h"
 #include "infantry.h"
 #include "infatype.h"
@@ -157,9 +161,11 @@
 #include "revent.h"
 #include "rules.h"
 #include "savestream.h"
+#include "scenarioinit.h"
 #include "scheme.h"
 #include "session.h"
 #include "shapeset.h"
+#include "side.h"
 #include "smudtype.h"
 #include "stimer.h"
 #include "sun.h"
@@ -182,12 +188,27 @@
 
 #include <algorithm>
 #include <limits>
+#include <utility>
 
 
 char const * const BuildingClass::INI_NAME = "Structures";
 
 
 DynamicVectorClass<BuildingClass *> UnitRepairFacilities;
+
+
+// A vehicle factory takes a rally point on any cell; a service depot keeps the rule for aircraft.
+static bool Uses_Vehicle_Rally_Rule(BuildingTypeClass const * type)
+{
+	return(type->ToBuild == RTTI_UNITTYPE && !type->IsCanUnitRepair);
+}
+
+
+// A movement zone numbers the areas it can enter from 2; 1 marks cells it cannot enter.
+static bool Is_Passable_Zone(int zone)
+{
+	return(zone >= 2 && zone != 0xFFFF);
+}
 
 
 enum SAMState {
@@ -222,7 +243,6 @@ enum SAMState {
 BuildingClass::BuildingClass(BuildingTypeClass const * type, HouseClass * house) :
 	BASECLASS(house),
 	Class((BuildingTypeClass* )type),
-	Factory(0),
 	IsToRebuild(false),
 	IsToRepair(false),
 	IsAllowedToSell(true),
@@ -242,7 +262,6 @@ BuildingClass::BuildingClass(BuildingTypeClass const * type, HouseClass * house)
 	WhomToRepay(NULL),
 	AnimToTrack(NULL),
 	LastStrength(0),
-	PlacementDelay(0),
 	IsOn(true),
 	IsNominal(false),
 	LastSuperWeaponIndex(-1),
@@ -255,12 +274,11 @@ BuildingClass::BuildingClass(BuildingTypeClass const * type, HouseClass * house)
 	LastRenderRect(RECT_NONE),
 	LastRenderCoord(COORD_NONE),
 	LastRenderOffset(Point2D(0,0)),
-	UnusedBuildingBool1(false),
 	IsDamagedAnims(false),
 	IsFogged(false),
 	HasBuildupData(false),
 	IsPoweredOn(true),
-	CloakGeneratorState(0),
+	CloakGeneratorState(CLOAK_SETTLED),
 	CurrentCloakRadius(0),
 	TranslucencyLevel(0),
 	Brightness(NORMAL_LIGHT),
@@ -268,7 +286,9 @@ BuildingClass::BuildingClass(BuildingTypeClass const * type, HouseClass * house)
 	GateFrame(-1),
 	ProduceCashTimer(0),
 	ProduceCashRemaining(0),
-	IsProduceCashStartupPaid(false)
+	IsProduceCashStartupPaid(false),
+	PrimaryCategories(0),
+	IsUndeploying(false)
 {
 	Create_ID();
 
@@ -326,9 +346,6 @@ BuildingClass::~BuildingClass(void)
 	Limbo();
 	Buildings.Delete(this);
 	End_Anim(BANIM_ALL);
-	if (Class != NULL) {
-		Class->Free_Buildup_Data();
-	}
 
 	if (GameActive && Class != NULL && Class->IsCloakGenerator) {
 		Disable_Cloak_Generator();
@@ -336,9 +353,7 @@ BuildingClass::~BuildingClass(void)
 		Cloaking_AI(true);
 	}
 
-	if (House != NULL) {
-		House->Update_Present_Super_Weapons();
-	}
+	House->Update_Present_Super_Weapons();
 
 	if (GameActive) {
 		if (Strength != LastStrength) {
@@ -352,8 +367,11 @@ BuildingClass::~BuildingClass(void)
 		}
 	}
 
-	delete Factory;
-	Factory = NULL;
+	if (House != NULL) {
+		while (FactoryClass * factory = House->Production.Own_Factory(*this)) {
+			delete factory;
+		}
+	}
 
 	AnimPtrTracker.Delete(this);
 	FactoryPtrTracker.Delete(this);
@@ -403,7 +421,7 @@ RadioMessageType BuildingClass::Receive_Message(RadioClass * from, RadioMessageT
 		case RADIO_CAN_LOAD:
 			BASECLASS::Receive_Message(from, message, param);
 			if (!House->Is_Ally(from)) return(RADIO_STATIC);
-			if (Mission == MISSION_CONSTRUCTION || Mission == MISSION_DECONSTRUCTION || BState == BSTATE_CONSTRUCTION || (!ScenarioInit && In_Radio_Contact() && Contact_With_Whom() != from)) return(RADIO_NEGATIVE);
+			if (Mission == MISSION_CONSTRUCTION || Mission == MISSION_DECONSTRUCTION || BState == BSTATE_CONSTRUCTION) return(RADIO_NEGATIVE);
 			if (!IsOn) return(RADIO_NEGATIVE);
 			if (Class->IsCanUnitRepair) {
 				if (from->RTTI == RTTI_UNIT || (from->RTTI == RTTI_AIRCRAFT)) {
@@ -414,10 +432,20 @@ RadioMessageType BuildingClass::Receive_Message(RadioClass * from, RadioMessageT
 				return(RADIO_NEGATIVE);
 			}
 			if ((Class->IsArmory || Class->IsHospital) && from->RTTI == RTTI_INFANTRY) {
-				if (Ammo != 0 && Mission != MISSION_REPAIR) {
-					return(RADIO_ROGER);
+				if (Ammo == 0) {
+					return(RADIO_NEGATIVE);
 				}
-				return(RADIO_NEGATIVE);
+
+				auto infantry = from->As_InfantryClass();
+				if (Class->IsArmory && infantry->Veterancy.Is_Elite()) {
+					return(RADIO_NEGATIVE);
+				}
+
+				if (Class->IsHospital && infantry->Strength == infantry->Class->MaxStrength) {
+					return(RADIO_NEGATIVE);
+				}
+
+				return(RADIO_ROGER);
 			}
 			if (Class->IsHelipad) {
 				if (from->What_Am_I() == RTTI_AIRCRAFT) {
@@ -425,6 +453,9 @@ RadioMessageType BuildingClass::Receive_Message(RadioClass * from, RadioMessageT
 				}
 				return(RADIO_NEGATIVE);
 			}
+
+			if (!ScenarioInit && In_Radio_Contact() && Contact_With_Whom() != from) return RADIO_NEGATIVE;
+
 			if (Class->IsDockUnload && from->RTTI == RTTI_UNIT && ((UnitClass *)from)->Class->IsToHarvest &&
 				((UnitClass *)from)->House->Is_Ally(House) && (ScenarioInit || !Cargo.Is_Something_Attached())) {
 				return(RADIO_ROGER);
@@ -462,11 +493,11 @@ RadioMessageType BuildingClass::Receive_Message(RadioClass * from, RadioMessageT
 		case RADIO_DOCKING: {
 			BASECLASS::Receive_Message(from, message, param);
 
-			if (!IsOn) {
-				return(RADIO_NEGATIVE);
-			}
-
 			if (Class->IsCanUnitRepair) {
+				if (!IsOn) {
+					return(RADIO_NEGATIVE);
+				}
+
 				RadioClass * radio = Contact_With_Whom();
 				if (radio != NULL && radio == from) {
 					if (Transmit_Message(RADIO_NEED_REPAIR) == RADIO_NEGATIVE) {
@@ -481,6 +512,10 @@ RadioMessageType BuildingClass::Receive_Message(RadioClass * from, RadioMessageT
 			**	preoccupying task.
 			*/
 			if (Class->IsCanUnitReload) {
+				if (!IsOn) {
+					return(RADIO_NEGATIVE);
+				}
+
 				FootClass * radio = (FootClass *)Contact_With_Whom();
 				if (radio != NULL && radio != from) {
 					if (Transmit_Message(RADIO_ON_DEPOT) == RADIO_ROGER) {
@@ -495,16 +530,32 @@ RadioMessageType BuildingClass::Receive_Message(RadioClass * from, RadioMessageT
 			}
 
 			if (Class->IsHospital || Class->IsArmory) {
+				if (Ammo == 0 || !IsOn) {
+					auto techno = from->As_TechnoClass();
+					techno->Assign_Archive_Target(nullptr);
+
+					if (ArchiveTarget != nullptr) {
+						techno->Assign_Mission(MISSION_MOVE);
+						techno->Assign_Destination(Rally_Point_For(techno));
+					}
+
+					return RADIO_NEGATIVE;
+				}
+
 				if (Contact_With_Whom() != from) {
 					if (Transmit_Message(RADIO_NEED_REPAIR) != RADIO_NEGATIVE) {
 						return(RADIO_ROGER);
 					}
 					Transmit_Message(RADIO_RUN_AWAY);
 				} else {
-					param = (int)&Map[Get_Coord()];
+					param = (intptr_t)&Map[Get_Coord()];
 					Transmit_Message(RADIO_MOVE_HERE, param);
 				}
 				return(RADIO_ROGER);
+			}
+
+			if (!IsOn) {
+				return(RADIO_NEGATIVE);
 			}
 
 			/*
@@ -536,7 +587,7 @@ RadioMessageType BuildingClass::Receive_Message(RadioClass * from, RadioMessageT
 			}
 
 			if (Transmit_Message(RADIO_NEED_TO_MOVE) == RADIO_ROGER || needs_to_move) {
-				param = (int)this;
+				param = (intptr_t)this;
 				if (Class->IsDockUnload || Class->IsWeeder) {
 					param = (intptr_t)&Map[Get_Cell() + Cell(2, 1)];
 
@@ -555,7 +606,7 @@ RadioMessageType BuildingClass::Receive_Message(RadioClass * from, RadioMessageT
 						}
 					}
 				} else if (Class->IsHelipad) {
-					param = (int)this;
+					param = (intptr_t)this;
 					if (Transmit_Message(RADIO_MOVE_HERE, param) == RADIO_YEA_NOW_WHAT) {
 						Transmit_Message(RADIO_TETHER);
 					}
@@ -670,8 +721,9 @@ void BuildingClass::Debug_Dump(MonoClass * mono) const
 	mono->Fill_Attrib(66, 17, 12, 1, IsCharged ? MonoClass::INVERSE : MonoClass::NORMAL);
 
 	mono->Set_Cursor(1, 11);
-	if (Factory != NULL) {
-		mono->Printf("%s %d%%", Factory->Get_Object()->Class_Of()->IniName.c_str(), (100*Factory->Completion())/FactoryClass::STEP_COUNT);
+	FactoryClass * factory = House->Production.Own_Factory(*this);
+	if (factory != NULL) {
+		mono->Printf("%s %d%%", factory->Get_Object()->Class_Of()->IniName.c_str(), (100*factory->Completion())/FactoryClass::STEP_COUNT);
 	}
 
 	BASECLASS::Debug_Dump(mono);
@@ -823,7 +875,7 @@ void BuildingClass::Draw_It(Point2D const & xdrawpoint, Rect const & xcliprect) 
 
 	if (Class->IsInvisibleInGame) return;
 
-	Point2D zdrawpoint(144, 172);
+	Point2D zdrawpoint = BUILDING_DEPTH_NORTH_CORNER;
 	int zadjust = Class->NormalZAdjust;
 
 	if (Mission == MISSION_OPEN && !Door.Is_Ready_To_Open()) {
@@ -882,11 +934,6 @@ void BuildingClass::Draw_It(Point2D const & xdrawpoint, Rect const & xcliprect) 
 	Point2D zsizeoffset((Class->Width() * CELL_LEPTON) - CELL_LEPTON, (Class->Height() * CELL_LEPTON) - CELL_LEPTON);
 	zdrawpoint -= TacticalMap->Coord_To_Pixel_Absolute(zsizeoffset);
 
-	ShapeSet const * zshapefile = (ShapeSet const *)BuildingTypeClass::BuildingZShape;
-	if (Class->Width() >= 6) {
-		zshapefile = NULL;
-	}
-
 	if (cliprect.Height > 0) {
 
 		/*
@@ -895,7 +942,7 @@ void BuildingClass::Draw_It(Point2D const & xdrawpoint, Rect const & xcliprect) 
 		if ((Class->IsLaserFence && (LaserFenceFrame == 12 || LaserFenceFrame == 8)) || Class->IsFirestormWall) {
 			Techno_Draw_Object(shapefile, Shape_Number(), drawpoint, cliprect, DIR_N, 256, -1 - TacticalMap->Z_Lepton_To_Pixel(Height), ZGRAD_GROUND, true, Map[cell].Brightness + Class->ExtraLight);
 		} else {
-			Techno_Draw_Object(shapefile, Shape_Number() < shapefile->Get_Count() / 2 ? Shape_Number() : shapefile->Get_Count() / 2, drawpoint, cliprect, DIR_N, 256, zadjust - TacticalMap->Z_Lepton_To_Pixel(Height), ZGRAD_90DEG, true, Map[cell].Brightness + Class->ExtraLight, zshapefile, 0, zdrawpoint);
+			Techno_Draw_Object(shapefile, Shape_Number() < shapefile->Get_Count() / 2 ? Shape_Number() : shapefile->Get_Count() / 2, drawpoint, cliprect, DIR_N, 256, zadjust - TacticalMap->Z_Lepton_To_Pixel(Height), ZGRAD_90DEG, true, Map[cell].Brightness + Class->ExtraLight, &BuildingDepthShape, zdrawpoint);
 		}
 	}
 
@@ -1093,10 +1140,10 @@ void BuildingClass::Draw_Extras(Point2D & xy, Rect & rect)
 			if (in_front) {
 				if (anim != NULL) {
 					if (_make_visible) {
-						anim->Make_Visible();
+						anim->Draw.IsInvisible = false;
 					}
 					anim->Render(TacticalRect, true, false);
-					anim->Make_Invisible();
+					anim->Draw.IsInvisible = true;
 				}
 			}
 
@@ -1105,10 +1152,10 @@ void BuildingClass::Draw_Extras(Point2D & xy, Rect & rect)
 			if (!in_front) {
 				if (anim != NULL) {
 					if (_make_visible) {
-						anim->Make_Visible();
+						anim->Draw.IsInvisible = false;
 					}
 					anim->Render(TacticalRect, true, false);
-					anim->Make_Invisible();
+					anim->Draw.IsInvisible = true;
 				}
 			}
 		}
@@ -1162,7 +1209,7 @@ void BuildingClass::Draw_Overlays(Point2D const & point, Rect const & cliprect) 
 		}
 	}
 
-	if (IsSelected && (House->Shares_View_With(PlayerPtr) || SpiedBy & (1<<(PlayerPtr->Class->House)))) {
+	if (IsSelected && (House->Shares_View_With(PlayerPtr) || SpiedBy[PlayerPtr])) {
 		Draw_Text_Overlay(point + Point2D(-10, 10), point, cliprect);
 	}
 
@@ -1170,29 +1217,15 @@ void BuildingClass::Draw_Overlays(Point2D const & point, Rect const & cliprect) 
 	**	If this is a factory that we're spying on, or the player has the whole map, show what
 	**	it's producing
 	*/
-	if ((SpiedBy & (1<<(PlayerPtr->Class->House)) || Session.ObiWan) && IsSelected) {
+	if ((SpiedBy[PlayerPtr] || Session.ObiWan) && IsSelected) {
 
-		/*
-		**	Fetch the factory that is associate with this building. For computer controlled buildings, the
-		**	factory pointer is integral to the building itself. For human controlled buildings, the factory
-		**	pointer is part of the house structure and must be retrieved from there.
-		*/
-		FactoryClass * factory = NULL;
-		if (House->Is_Human_Player()) {
-			factory = House->Fetch_Factory(Class->ToBuild);
-		} else {
-			factory = Factory;
-		}
+		std::vector<TechnoClass *> const products = House->Production.Products(*this);
 
-		/*
-		**	If there is a factory associated with this building, then fetch any attached
-		**	object under production and display its cameo image over the top of this building.
-		*/
-		if (factory != NULL) {
-			TechnoClass * obj = factory->Get_Object();
-			if (obj != NULL) {
-				Draw_Shape(*LogicalSurface, *CameoDrawer, (ShapeSet const *)obj->TClass->Get_Cameo_Data(), 0, point, cliprect, ShapeFlags_Type(SHAPE_CENTER|SHAPE_WIN_REL|SHAPE_ALPHA), NULL);
-			}
+		int const spacing = SidebarClass::StripClass::OBJECT_WIDTH + 2;
+		int x = point.X - spacing * ((int)products.size() - 1) / 2;
+		for (TechnoClass * obj : products) {
+			Draw_Shape(*LogicalSurface, *CameoDrawer, (ShapeSet const *)obj->TClass->Get_Cameo_Data(), 0, Point2D(x, point.Y), cliprect, ShapeFlags_Type(SHAPE_CENTER|SHAPE_WIN_REL|SHAPE_ALPHA), NULL);
+			x += spacing;
 		}
 	}
 }
@@ -1259,7 +1292,7 @@ DirType BuildingClass::Barrel_Pitch(AbstractClass * target) const
 				dr = 1;
 			}
 
-			DirType dir = (int)((std::asin(dr) * 16384.0) * M_2_PI);
+			DirType dir = (int)((DetMath::asin(dr) * 16384.0) * M_2_PI);
 			if (fire.Z < 0) {
 				dir = DirType(DIR_S) - dir;
 			}
@@ -1525,9 +1558,7 @@ bool BuildingClass::Mark(MarkType mark)
 										}
 										IsometricTileClass *iptr = (IsometricTileClass *)Class->ToTile->Create_One_Of(House);
 										iptr->Unlimbo(Coord(newcell));
-										if (House == PlayerPtr) {
-											Map.Sight_From(newcell, 1, PlayerPtr);
-										}
+										Map.Sight_From(newcell, 1, House);
 										any_created = true;
 									}
 								}
@@ -1861,7 +1892,7 @@ bool BuildingClass::Unlimbo(Coord const & coord, Dir256 dir)
 			if (o && o->Unlimbo(coord)) {
 				Map[coord].Owner = House->HeapID;
 				Transmit_Message(RADIO_OVER_OUT);
-				Map.Sight_From(coord, Class->SightRange, House);
+				Map.Sight_From(coord, Get_Sight_Range(), House);
 				Delete_Me();
 				return(true);
 			}
@@ -1939,15 +1970,11 @@ bool BuildingClass::Unlimbo(Coord const & coord, Dir256 dir)
 	*/
 	if (BASECLASS::Unlimbo(coord, dir)) {
 
-		if (Class->IsCloakGenerator) {
-			House->HasCloakGenerator = true;
-		}
-
 		if (!IsActive) {
 			return(true);
 		}
 
-		if (Session.Type != GAME_NORMAL && !House->Is_Human_Player() && !House->Class->IsMultiplayPassive) {
+		if (Should_Enable_AI_Repair()) {
 			IsToRepair = true;
 		}
 
@@ -2000,9 +2027,15 @@ bool BuildingClass::Unlimbo(Coord const & coord, Dir256 dir)
 		House->IsRecalcNeeded = true;
 		LastStrength = 0;
 
-		if ((!IsDiscoveredByPlayer && Map[coord].IsVisible) || Session.Type != GAME_NORMAL) {
-			Revealed(PlayerPtr);
-		} else if (Class->LightIntensity != 0) {
+		bool revealed = false;
+		for (int index = 0; index < Houses.Count(); index++) {
+			HouseClass * house = Houses[index];
+			if (house->Is_Player_View() && ((!DiscoveredBy[house] && Map[coord].IsVisible[house]) || Session.Type != GAME_NORMAL)) {
+				Revealed(house);
+				revealed = true;
+			}
+		}
+		if (!revealed && Class->LightIntensity != 0) {
 			if (LightSource == NULL) {
 				LightSource = new LightSourceClass(Center_Coord(), Class->LightVisibility, Class->LightIntensity, Class->LightRedTint, Class->LightGreenTint, Class->LightBlueTint);
 			}
@@ -2056,17 +2089,14 @@ bool BuildingClass::Unlimbo(Coord const & coord, Dir256 dir)
 		if (Class->HasSpotlight) {
 			BuildingLight = new BuildingLightClass(this);
 		}
-
-		if (Class->ToBuild != RTTI_NONE && House->ABQuantity.Value(Class->RTTI) > 1) {
-			IsLeader = true;
-		}
+		if (HasOpened) Update_Sensor_Array();
 
 		if (Rule->BuildConst.Is_In_List(Class)) {
 			House->ConYards.Add(this);
 		}
 
 		if (Class->ToBuild != RTTI_NONE) {
-			House->Update_Factories(Class->ToBuild);
+			House->Update_Factories(*Class);
 		}
 
 		return(true);
@@ -2100,8 +2130,8 @@ void BuildingClass::Do_Destruction(TechnoClass *last_contact, TechnoClass *sourc
 	**	Destruction of a radar facility or advanced communications
 	**	center will cause the spiedby field to change...
 	*/
-	if (SpiedBy) {
-		SpiedBy = 0;
+	if (SpiedBy.Any()) {
+		SpiedBy.Clear();
 		if (Class->IsRadar) {
 			Update_Radar_Spied();
 		}
@@ -2182,9 +2212,11 @@ void BuildingClass::Do_Destruction(TechnoClass *last_contact, TechnoClass *sourc
 		Map[coord].Place_Tiberium((TiberiumType)slot, 1);
 	}
 
-	shakes = Class->Cost_Of(House) / Rule->ShakeScreen;
-	if (shakes > 0) {
-		Shake_The_Screen(shakes);
+	if (Rule->ShakeScreen > 0) {
+		shakes = Class->Cost_Of(House) / Rule->ShakeScreen;
+		if (shakes > 0) {
+			Shake_The_Screen(shakes);
+		}
 	}
 
 	if (Mission == MISSION_DECONSTRUCTION || Class->IsExploding) {
@@ -2242,6 +2274,10 @@ ResultType BuildingClass::Take_Damage(int & damage, int distance, WarheadTypeCla
 {
 	ResultType res = RESULT_NONE;
 	int i;
+
+	if (!Should_Take_Damage(source, warhead)) {
+		return(RESULT_NONE);
+	}
 
 	if (this != source /*&& !Class->IsInsignificant*/) {
 
@@ -2423,7 +2459,7 @@ ResultType BuildingClass::Take_Damage(int & damage, int distance, WarheadTypeCla
 				!PrimaryWeapon->Bullet->IsAntiAircraft &&
 				(TarCom == NULL || !In_Range(TarCom))) {
 
-				if (source->RTTI != RTTI_AIRCRAFT && (!House->Is_Human_Player() || Rule->IsSmartDefense)) {
+				if (Has_Weapon_That_May_Hit(source) && May_Retaliate_Against(source) && (!House->Is_Human_Player() || Rule->IsSmartDefense)) {
 					Assign_Target(source);
 				} else {
 
@@ -2476,7 +2512,6 @@ void BuildingClass::Init(void)
 		if (Class->Get_Buildup_Data() == NULL) {
 			IsAllowedToSell = false;
 		} else {
-			Class->Free_Buildup_Data();
 			HasBuildupData  = true;
 		}
 	}
@@ -2504,6 +2539,9 @@ void BuildingClass::Drop_Debris(AbstractClass * source)
 {
 	Cell const * offset;
 	Cell cell;
+
+	// Only the sale can release crew once it starts.
+	if (Mission == MISSION_DECONSTRUCTION && !IsUndeploying) return;
 
 	/*
 	**	Generate random survivors from the destroyed building.
@@ -2667,10 +2705,10 @@ bool BuildingClass::Active_Click_With(ActionType action, Cell const & cell, bool
 		return(true);
 	}
 
-	if (action == ACTION_MOVE && (!Class->IsConstructionYard || House->Is_Human_Player() && Session.Type != GAME_NORMAL && Session.Options.MCVRedeploy)) {
+	if (action == ACTION_MOVE && Can_Redeploy()) {
 		if (Class->UndeploysInto != NULL) {
 			Assign_Rally_Point(cell);
-			OutList.push_back(EventClass(Owner(), EventClass::SELL, TargetClass(this)));
+			OutList.push_back(EventClass(Owner(), EventClass::UNDEPLOY, TargetClass(this)));
 		}
 		return(true);
 	}
@@ -2693,12 +2731,20 @@ bool BuildingClass::Active_Click_With(ActionType action, Cell const & cell, bool
 /// <param name="cell">The map cell designated as the rally point.</param>
 void BuildingClass::Assign_Rally_Point(Cell const & cell)
 {
+	if (Uses_Vehicle_Rally_Rule(Class)) {
+		// Each vehicle picks the nearest cell it can reach when it leaves, so the point is recorded as clicked.
+		if (Map.Is_Valid(cell) && Map.In_Local_Radar(cell)) {
+			OutList.push_back(EventClass(Owner(), EventClass::ARCHIVE, TargetClass(this), TargetClass(&Map[cell])));
+		}
+		return;
+	}
+
 	SpeedType speed = SPEED_FOOT;
 	MZoneType mzone = MZONE_NORMAL;
 
 	bool underbridge = Map[cell].IsUnderBridge;
 
-	if (Class->ToBuild == RTTI_AIRCRAFTTYPE) {
+	if (Class->ToBuild == RTTI_AIRCRAFTTYPE || Class->IsCanUnitRepair) {
 		speed = SPEED_WINGED;
 		mzone = MZONE_FLYER;
 	}
@@ -2713,6 +2759,155 @@ void BuildingClass::Assign_Rally_Point(Cell const & cell)
 		if (Class->IsConstructionYard && House->Is_Human_Player() && Session.Type != GAME_NORMAL && Session.Options.MCVRedeploy) {
 			OutList.push_back(EventClass(Owner(), EventClass::ARCHIVE, TargetClass(this), TargetClass(&Map[Center_Coord()])));
 		}
+	}
+}
+
+
+/// <summary>
+/// Fetches the rally point for an object leaving this structure, or NULL for none. A player's
+/// object that cannot be ordered into the shroud ignores a rally point the player has not uncovered.
+/// </summary>
+AbstractClass * BuildingClass::Rally_Point_For(TechnoClass const * techno) const
+{
+	if (ArchiveTarget == NULL) {
+		return(NULL);
+	}
+
+	TechnoTypeClass const * type = techno->TClass;
+	bool may_enter_shroud = type->IsMoveToShroud && (!type->IsSubterranean || Rule->IsShroudedSubteranneanMovesAllowed);
+	HouseClass const * view = techno->House->Player_View();
+	if (!may_enter_shroud && view != NULL && Map.Is_Shrouded(ArchiveTarget->Center_Coord(), view)) {
+		return(NULL);
+	}
+	return(ArchiveTarget);
+}
+
+
+/// <summary>
+/// Fetches where a vehicle leaving this factory from the cell heads: the rally point when the
+/// vehicle could reach it, otherwise the nearest free cell it could reach, or NULL when there
+/// is no rally point or no such cell. Any other object gets Rally_Point_For.
+/// </summary>
+AbstractClass * BuildingClass::Rally_Destination_For(TechnoClass const * techno, Cell const & from) const
+{
+	AbstractClass * rally = Rally_Point_For(techno);
+	if (rally == NULL || techno->RTTI != RTTI_UNIT) {
+		return(rally);
+	}
+
+	// Like Move_Order, a type that may tunnel or has no movement zone goes anywhere.
+	TechnoTypeClass const * type = techno->TClass;
+	MZoneType const mzone = type->MZone;
+	if (mzone == MZONE_NONE || type->IsSubterranean) {
+		return(rally);
+	}
+
+	Cell const target = rally->Center_Coord().As_Cell();
+	if (!Map.Is_Valid(from) || !Map.Is_Valid(target)) {
+		return(rally);
+	}
+
+	int const zone = Map.Get_Cell_Zone(from, mzone, false);
+	if (!Is_Passable_Zone(zone)) {
+		return(rally);
+	}
+
+	bool const underbridge = Map[target].IsUnderBridge;
+	if (Map.Is_Same_Cell_Zone(from, target, mzone, false, underbridge, false)) {
+		return(rally);
+	}
+
+	Cell const cell = Map.Nearby_Location(target, type->Speed, zone, mzone, underbridge, Point2D(1, 1), false, true, false, true);
+	if (cell == CELL_NONE) {
+		return(NULL);
+	}
+	return(&Map[cell]);
+}
+
+
+/// <summary>
+/// Fetches the free cell beside the footprint that a vehicle leaving this factory is placed on,
+/// or CELL_NONE when no cell qualifies. The search starts on the side facing the vehicle's rally
+/// point, or at the south corner without one, and alternates outward around the footprint.
+/// </summary>
+Cell BuildingClass::Find_Vehicle_Exit_Cell(TechnoClass const * techno) const
+{
+	int const width = Class->Width();
+	int const height = Class->Height();
+	Cell const origin = PositionCell;
+
+	Point2D target(width, height);
+	AbstractClass const * rally = Rally_Point_For(techno);
+	if (rally != NULL) {
+		Cell const rallycell = rally->Center_Coord().As_Cell();
+		target = Point2D(rallycell.X - origin.X, rallycell.Y - origin.Y);
+	}
+
+	MZoneType const mzone = techno->TClass->MZone;
+	int const start = Footprint_Ring_Nearest(width, height, target);
+	for (int step = 0; step < Footprint_Ring_Count(width, height); step++) {
+		Point2D const offset = Footprint_Ring_Cell(width, height, Footprint_Ring_Search_Index(width, height, start, step));
+		Cell const cell(origin.X + offset.X, origin.Y + offset.Y);
+		if (!Map.Is_Valid(cell) || !Map.In_Local_Radar(cell)) {
+			continue;
+		}
+
+		CellClass const * cellptr = &Map[cell];
+		if (mzone != MZONE_NONE && MZonePassability[mzone][cellptr->Passability] != TRAVERSAL_PASSABLE) {
+			continue;
+		}
+		if (techno->Can_Enter_Cell(cellptr, FACING_NONE, -1, NULL, false) == MOVE_OK) {
+			return(cell);
+		}
+	}
+	return(CELL_NONE);
+}
+
+
+/// <summary>
+/// Gives this naval vehicle factory a rally point on open water beside it, picked from the water
+/// next to the footprint's south corner first. Leaves the rally point unchanged when no water
+/// cell beside the footprint has room.
+/// </summary>
+void BuildingClass::Assign_Default_Naval_Rally_Point(void)
+{
+	int const width = Class->Width();
+	int const height = Class->Height();
+	Cell const origin = PositionCell;
+
+	int zone = -1;
+	int const start = Footprint_Ring_Nearest(width, height, Point2D(width, height));
+	for (int step = 0; step < Footprint_Ring_Count(width, height) && zone == -1; step++) {
+		Point2D const offset = Footprint_Ring_Cell(width, height, Footprint_Ring_Search_Index(width, height, start, step));
+		Cell const cell(origin.X + offset.X, origin.Y + offset.Y);
+		if (!Map.Is_Valid(cell) || !Map.In_Local_Radar(cell)) {
+			continue;
+		}
+		int const cellzone = Map.Get_Cell_Zone(cell, MZONE_WATER, false);
+		if (Is_Passable_Zone(cellzone)) {
+			zone = cellzone;
+		}
+	}
+	if (zone == -1) {
+		return;
+	}
+
+	Cell const center = Center_Coord().As_Cell();
+	Cell rally = CELL_NONE;
+
+	// The search returns the corner of a clear three by three block, so its middle has open water around it.
+	Cell const block = Map.Nearby_Location(center, SPEED_FLOAT, zone, MZONE_WATER, false, Point2D(3, 3));
+	if (block != CELL_NONE) {
+		Cell const middle(block.X + 1, block.Y + 1);
+		if (Map.Is_Valid(middle) && Map.In_Local_Radar(middle)) {
+			rally = middle;
+		}
+	}
+	if (rally == CELL_NONE) {
+		rally = Map.Nearby_Location(center, SPEED_FLOAT, zone, MZONE_WATER, false);
+	}
+	if (rally != CELL_NONE) {
+		ArchiveTarget = &Map[rally];
 	}
 }
 
@@ -2744,9 +2939,8 @@ void BuildingClass::Assign_Target(AbstractClass * target)
 			target = NULL;
 			BASECLASS::Assign_Target(target);
 			if (Class->IsTickTank || Class->IsArtillary || Class->IsJuggernaut) {
-				if (!House->Is_Human_Player() && !Is_Immobilized()) {
-					Assign_Mission(MISSION_DECONSTRUCTION);
-					Commence();
+				if (!House->Is_Human_Player() && !Is_Immobilized() && Class->UndeploysInto != NULL) {
+					Undeploy();
 				}
 			}
 			return;
@@ -2783,7 +2977,7 @@ void BuildingClass::Assign_Target(AbstractClass * target)
  *=============================================================================================*/
 int BuildingClass::Exit_Object(TechnoClass * base)
 {
-	if (!base) return(0);
+	if (!base) return(EXIT_FAILED);
 
 	/*
 	**	A unit exiting a building is always considered to be "locked". That means, it
@@ -2795,88 +2989,26 @@ int BuildingClass::Exit_Object(TechnoClass * base)
 	**	Find a good cell to unload the object to. The object, probably a vehicle
 	**	will drive/walk to the adjacent free cell.
 	*/
-	Cell cell;
-
 	switch (base->Fetch_RTTI()) {
 
 		case RTTI_AIRCRAFT:
 
 			House->Update_Production_Mode(RTTI_AIRCRAFT);
-			House->BuildAircraft = AIRCRAFT_NONE;
+			House->Production.Clear_Choice(base->Techno_Type_Class()->Production_Queue());
 
 			if (!In_Radio_Contact() || IonStormClass::Is_Ion_Storm_Active()) {
-				AircraftClass * air = (AircraftClass *)base;
-
-				air->Set_Height(0);
-				ScenarioInit++;
-
-				if (IonStormClass::Is_Ion_Storm_Active()) {
-					Cell nearby = air->Nearby_Location(this);
-					if (air->Unlimbo(Coord(nearby, 0), air->Pose_Dir())) {
-						ScenarioInit--;
-						return(2);
-					}
-				} else {
-					if (air->Unlimbo(Docking_Coord(), air->Pose_Dir())) {
-						Transmit_Message(RADIO_HELLO, air);
-						Transmit_Message(RADIO_TETHER);
-
-						if (ArchiveTarget != NULL) {
-							air->Assign_Destination(ArchiveTarget);
-							air->Assign_Mission(MISSION_MOVE);
-						}
-						ScenarioInit--;
-						return(2);
-					}
-				}
-				ScenarioInit--;
-
+				return(Exit_Aircraft_At_Building(base));
 			} else {
-
-				/*
-				 * The aircraft has a pad to land on, so spawn it at the edge of the
-				 * visible map and let it fly in.
-				 */
-				int x = Map.LocalRect.X;
-				cell = Cell(x, -x) + Cell(1, Map.PlayRect.Width) + Cell(Map.LocalRect.Y, Map.LocalRect.Y);
-
-				Cell diff;
-				diff = Center_Coord().As_Cell() - cell;
-
-				if (diff.X - diff.Y > Map.LocalRect.Width) {
-					cell = Cell(cell.X - 1, cell.Y) + Cell(Map.LocalRect.Width, -Map.LocalRect.Width);
-				} else {
-					cell = Cell(cell.X - 1, cell.Y);
-				}
-
-				Cell spawncell = cell;
-				int random = Random_Pick(0, Map.LocalRect.Height);
-				spawncell = spawncell + Cell(random, random);
-
-				ScenarioInit++;
-				if (base->Unlimbo(Coord(spawncell, 0), DIR_N)) {
-					if (ArchiveTarget != NULL) {
-						base->Assign_Destination(ArchiveTarget);
-						base->Assign_Mission(MISSION_MOVE);
-					} else {
-						cell = base->Nearby_Location(this);
-						if (cell != CELL_NONE) {
-							base->Assign_Destination(&Map[cell]);
-							base->Assign_Mission(MISSION_MOVE);
-						} else {
-							base->Assign_Destination(NULL);
-							base->Assign_Mission(MISSION_MOVE);
-						}
-					}
-					ScenarioInit--;
-					return(2);
-				}
-				ScenarioInit--;
+				return(Exit_Aircraft_From_Map_Edge(base));
 			}
-			break;
 
 		case RTTI_INFANTRY:
 		case RTTI_UNIT:
+
+			// The end of the buildup breaks the radio contact and replaces the mission that an exit starts.
+			if (Mission == MISSION_CONSTRUCTION || MissionQueue == MISSION_CONSTRUCTION) {
+				return(EXIT_BLOCKED);
+			}
 
 			if (!Class->IsHospital) {
 
@@ -2885,356 +3017,36 @@ int BuildingClass::Exit_Object(TechnoClass * base)
 				 * one exit at a time, then refuse the exit attempt for now.
 				 */
 				if (!Class->IsArmory && !Class->IsWeaponsFactory && In_Radio_Contact()) {
-					return(1);
+					return(EXIT_BLOCKED);
 				}
 			}
 
 			if (!Class->IsHospital && !Class->IsArmory) {
 				House->Update_Production_Mode(base->Fetch_RTTI());
 
-				if (base->Fetch_RTTI() == RTTI_UNIT) {
-					House->BuildUnit = UNIT_NONE;
-				}
-				if (base->Fetch_RTTI() == RTTI_INFANTRY) {
-					House->BuildInfantry = INFANTRY_NONE;
-				}
+				House->Production.Clear_Choice(base->Techno_Type_Class()->Production_Queue());
 			}
 
 			if (!Class->IsRefinery && !Class->IsWeeder) {
 
 				if (Class->IsWeaponsFactory) {
-
-					base->ArchiveTarget = ArchiveTarget;
-
-					if (Mission == MISSION_UNLOAD) {
-						for (int index = 0; index < Buildings.Count(); index++) {
-							BuildingClass * bldg = Buildings[index];
-							if (bldg->House == House && bldg->Class == Class && bldg != this && bldg->Mission == MISSION_GUARD && !bldg->Factory) {
-								FactoryClass * temp = Factory;
-								bldg->Factory = Factory;
-								Factory = NULL;
-								int retval = (bldg->Exit_Object(base));
-								bldg->Factory = NULL;
-								Factory = temp;
-								return(retval);
-							}
-						}
-						return(1);	// fail while we're still unloading previous
-					}
-					ScenarioInit++;
-					if (base->Unlimbo(Exit_Coord(), DIR_E)) {
-						base->Mark(MARK_UP);
-						base->Set_Coord(Exit_Coord());
-						base->Mark(MARK_DOWN);
-						Transmit_Message(RADIO_HELLO, base);
-						Transmit_Message(RADIO_TETHER);
-						Assign_Mission(MISSION_UNLOAD);
-						ScenarioInit--;
-						return(2);
-					}
-
+					return(Exit_From_Weapons_Factory(base));
+				} else if (base->Fetch_RTTI() == RTTI_UNIT && Class->Places_Vehicles_Beside()) {
+					return(Exit_Vehicle_Beside(base));
 				} else if (Class->ToBuild != RTTI_INFANTRYTYPE && !Class->IsHospital && !Class->IsArmory) {
-
-					Cell exitcell = Find_Exit_Cell(base);
-					if (exitcell == CELL_NONE) {
-						return(0);
-					}
-
-					Dir256 dir = ::Direction(Center_Coord(), Coord(exitcell)).As_Dir256();
-
-					Cell to = exitcell;
-					cell = Get_Cell();
-					int x = cell.X;
-					if (to.X >= x + Class->Width()) {
-						to.X -= 1;
-					} else if (to.X < cell.X) {
-						to.X += 1;
-					}
-					int y = cell.Y;
-					if (to.Y >= y + Class->Height()) {
-						to.Y -= 1;
-					} else if (to.Y < cell.Y) {
-						to.Y += 1;
-					}
-
-					/*
-					 * The barracks types have a special exit door location that the
-					 * exiting object should be placed at.
-					 */
-					Coord exitcoord = Coord(to, 0);
-					if (Class->IsGDIBarracks) {
-						if (exitcell.X == x + 1 && exitcell.Y == y + 2) {
-							exitcoord = exitcoord + Class->ExitCoordinate;
-						}
-					}
-					if (Class->IsNODBarracks && exitcell.X == x + 2 && exitcell.Y == y + 2) {
-						exitcoord = exitcoord + Class->ExitCoordinate;
-					}
-
-					ScenarioInit++;
-					if (base->Unlimbo(exitcoord, dir)) {
-
-						base->Assign_Mission(MISSION_MOVE);
-						base->Assign_Destination(&Map[exitcell]);
-
-						/*
-						 * When the computer produces a unit, it has the unit guard an
-						 * area around the spot it should head to.
-						 */
-						if (!House->Is_Human_Player()) {
-							base->Assign_Mission(MISSION_GUARD_AREA);
-
-							cell = House->Where_To_Go((FootClass *)base);
-							if (cell != CELL_NONE && Class->ToBuild != RTTI_NONE) {
-								base->Assign_Archive_Target(&Map[cell]);
-								((FootClass *)base)->Queue_Navigation_List(&Map[cell]);
-							} else {
-								base->Assign_Archive_Target(NULL);
-							}
-						}
-
-						ScenarioInit--;
-						return(2);
-					}
-
+					return(Exit_From_Unit_Factory(base));
 				} else {
-
-					base->ArchiveTarget = ArchiveTarget;
-					Coord exitcoord;
-
-					Cell exitcell = Find_Exit_Cell(base);
-					if (exitcell == CELL_NONE) {
-						return(0);
-					}
-
-					Coord exitcellcoord(exitcell);
-					Dir256 dir = ::Direction(Center_Coord(), exitcellcoord).As_Dir256();
-
-					Cell to = exitcell;
-					cell = Get_Cell();
-					int x = cell.X;
-					if (to.X >= x + Class->Width()) {
-						to.X -= 1;
-					} else if (to.X < cell.X) {
-						to.X += 1;
-					}
-					int y = cell.Y;
-					if (to.Y >= y + Class->Height()) {
-						to.Y -= 1;
-					} else if (to.Y < cell.Y) {
-						to.Y += 1;
-					}
-
-					/*
-					 * The barracks types have a special exit door location that the
-					 * exiting object should be placed at.
-					 */
-					exitcoord = Coord(to, 0);
-					if (Class->IsGDIBarracks) {
-						if (exitcell.X == x + 1 && exitcell.Y == y + 2) {
-							exitcoord = exitcoord + Class->ExitCoordinate;
-						}
-					}
-					if (Class->IsNODBarracks && exitcell.X == x + 2 && exitcell.Y == y + 2) {
-						exitcoord = exitcoord + Class->ExitCoordinate;
-					}
-
-					ScenarioInit++;
-					if (base->Unlimbo(exitcoord, dir)) {
-
-						if (((FootClass *)base)->NavCom != NULL) {
-							base->ArchiveTarget = ((FootClass *)base)->NavCom;
-						}
-
-						InfantryClass * flying_jumpjet = NULL;
-						if (base->Fetch_RTTI() == RTTI_INFANTRY && base->ArchiveTarget != NULL) {
-							InfantryClass * infantry = (InfantryClass *)base;
-							if (infantry->Class->IsJumpJet &&
-								infantry->Should_JumpJet_Fly(infantry->Get_Coord().As_Cell(), base->ArchiveTarget->Center_Coord().As_Cell())) {
-								flying_jumpjet = infantry;
-							}
-						}
-
-						base->Assign_Mission(MISSION_MOVE);
-						if (flying_jumpjet == NULL) {
-						base->Assign_Destination(&Map[exitcell]);
-						}
-
-						/*
-						 * When the computer produces infantry, it has the infantry guard
-						 * an area around the spot it should head to.
-						 */
-						if (!House->Is_Human_Player()) {
-							base->Assign_Mission(MISSION_GUARD_AREA);
-
-							cell = House->Where_To_Go((FootClass *)base);
-							if (cell != CELL_NONE && Class->ToBuild != RTTI_NONE) {
-								base->ArchiveTarget = &Map[cell];
-								((FootClass *)base)->Queue_Navigation_List(&Map[cell]);
-							} else {
-								base->Assign_Archive_Target(NULL);
-							}
-						}
-
-						/*
-						**	Establish radio contact so unload coordination can occur. This
-						**	radio contact should always succeed.
-						*/
-						if (Transmit_Message(RADIO_HELLO, base) == RADIO_ROGER) {
-							Transmit_Message(RADIO_UNLOAD);
-							if (flying_jumpjet != NULL) {
-								flying_jumpjet->Transmit_Message(RADIO_OVER_OUT);
-							}
-						}
-						ScenarioInit--;
-						return(2);
-					}
+					return(Exit_From_Barracks(base));
 				}
 
 			} else {
-
-				/*
-				 * A unit exits a refinery to the south west corner and heads off to
-				 * harvest. Infantry just scatters out.
-				 */
-				if (base->Fetch_RTTI() == RTTI_UNIT) {
-
-					cell = Adjacent_Cell(Center_Coord().As_Cell(), FACING_SW);
-
-					ScenarioInit++;
-					if (base->Unlimbo(Coord(Adjacent_Cell(cell, FACING_S), 0), DIR_SW)) {
-						base->PrimaryFacing.Set(DirType(DIR_S));
-						base->Assign_Mission(MISSION_HARVEST);
-					}
-
-				} else {
-					base->Scatter(COORD_NONE, true, false);
-					return(0);
-				}
+				return(Exit_From_Refinery(base));
 			}
-			ScenarioInit--;
-			break;
 
 		case RTTI_BUILDING:
 
 			if (!House->Is_Human_Player()) {
-
-				House->Update_Production_Mode(RTTI_BUILDING);
-				House->BuildStructure = STRUCT_NONE;
-
-				/*
-				**	Find the next available spot to place this newly created building. If the
-				**	building could be placed at the desired location, fine. If not, then this
-				**	routine will return failure. The calling routine will probably abandon this
-				**	building in preference to building another.
-				*/
-				BuildingClass * building = (BuildingClass *)base;
-				BaseNodeClass * node = House->Base.Next_Buildable(building->Class->HeapID);
-				Coord placementcoord(0, 0, 0);
-				BuildingTypeClass * buildingtype = building->Class;
-
-				if (node != NULL && node->CellID != Cell(0, 0)) {
-
-					if (!buildingtype->PowersUpBuilding.empty() || House->Can_Build_Here(buildingtype, node->CellID)) {
-						placementcoord = Coord(node->CellID);
-					} else {
-
-						/*
-						**	Find a suitable new spot to place.
-						*/
-						placementcoord = Coord(House->Where_To_Place_Building(buildingtype, HouseClass::Base_Cell_Weight_By_Distance, -1));
-						if (placementcoord == COORD_NONE) {
-							return(0);
-						}
-						node->CellID = placementcoord.As_Cell();
-					}
-
-				} else {
-
-					if (buildingtype->PowersUpBuilding.empty()) {
-						placementcoord = Coord(House->Where_To_Place_Building(buildingtype, HouseClass::Base_Cell_Weight_By_Distance, -1));
-					} else {
-						cell = House->Where_To_Place_Upgrade(buildingtype);
-						if (cell != CELL_NONE) {
-							placementcoord = Coord(cell);
-						}
-					}
-
-					if (node != NULL && placementcoord != COORD_NONE) {
-						node->CellID = placementcoord.As_Cell();
-					}
-				}
-
-				if (placementcoord != COORD_NONE) {
-
-					Cell cellnum = placementcoord.As_Cell();
-					switch (((BuildingTypeClass *)base->Class_Of())->Flush_For_Placement(cellnum, House)) {
-
-						default:
-							return(0);
-
-						case 1:
-							return(1);
-
-						case 0:
-							if (base->Unlimbo(placementcoord)) {
-								if (node != NULL) {
-									if (building->Class->HeapID == House->BuildStructure) {
-										House->BuildStructure = STRUCT_NONE;
-									}
-								}
-
-								if (base->CurrentMission == MISSION_NONE && base->MissionQueue == MISSION_CONSTRUCTION) {
-									base->Commence();
-								}
-
-								/*
-								 * When a wall tower is placed, the next base defense node is
-								 * moved to the spot the tower actually appeared at.
-								 */
-								if (building->Class == Rule->WallTower) {
-									int index = House->Base.Nodes.ID(node) + 1;
-									int count = House->Base.Nodes.Count();
-									for (; index < count; index++) {
-										if (House->Base.Nodes[index].Type >= STRUCT_FIRST && BuildingTypes[House->Base.Nodes[index].Type]->IsBaseDefense) {
-											House->Base.Nodes[index].CellID = base->Get_Coord().As_Cell();
-											break;
-										}
-									}
-								}
-								return(2);
-							}
-							// fall through
-
-						case 2:
-							if (node == NULL) {
-								return(0);
-							} else {
-								int index = House->Base.Nodes.ID(node);
-
-								BuildingTypeClass * nodetype = BuildingTypes[node->Type];
-								if (!nodetype->IsWall && !nodetype->IsGate) {
-									Cell placecell = placementcoord.As_Cell();
-									for (int i = 0; i < House->Base.Nodes.Count(); i++) {
-										if (House->Base.Nodes[i].CellID == placecell) {
-											House->Base.Nodes[i].CellID = Cell(0, 0);
-										}
-									}
-									return(0);
-								}
-								House->Base.Nodes.Delete_Index(index);
-							}
-							break;
-					}
-
-				} else {
-
-					if (!buildingtype->PowersUpBuilding.empty()) {
-						if (House->Base.Next_Buildable(STRUCT_NONE) == node) {
-							House->Base.Nodes.Delete_Index(House->Base.Next_Buildable_Index(STRUCT_NONE));
-						}
-					}
-				}
+				return(Place_Computer_Building(base));
 			}
 			break;
 
@@ -3245,7 +3057,527 @@ int BuildingClass::Exit_Object(TechnoClass * base)
 	/*
 	**	Failure to exit the object results in a false return value.
 	*/
-	return(0);
+	return(EXIT_FAILED);
+}
+
+
+/// <summary>
+/// Lets a vehicle or infantryman that cannot leave this factory yet out through another structure
+/// of its house that could build it, trying the structures nearest this one first. A structure
+/// holding production of its own is skipped. Returns EXIT_LEFT when a
+/// structure lets the object out; otherwise, and for any other kind of object, returns EXIT_BLOCKED
+/// with the object still waiting.
+/// </summary>
+ExitResultType BuildingClass::Exit_Through_Other_Factory(TechnoClass * base)
+{
+	if (base == NULL || (base->RTTI != RTTI_UNIT && base->RTTI != RTTI_INFANTRY)) {
+		return(EXIT_BLOCKED);
+	}
+
+	ObjectTypeClass const * type = base->Class_Of();
+	HouseClass * house = base->Owner_HouseClass();
+
+	// Equal distances fall back to the position in Buildings, so every machine tries them in one order.
+	std::vector<std::pair<int, int>> candidates;
+	for (int index = 0; index < Buildings.Count(); index++) {
+		BuildingClass * building = Buildings[index];
+		if (building == this || building->House->Production.Own_Factory(*building) != NULL) {
+			continue;
+		}
+
+		// HouseClass::Place_Object's factory search passes the same arguments.
+		if (type->Can_Be_Built_At(building, true, false, house)) {
+			candidates.push_back(std::make_pair(Distance_To(building), index));
+		}
+	}
+	std::sort(candidates.begin(), candidates.end());
+
+	// A structure that fails to let the object out may already have given it that structure's rally point.
+	AbstractClass * archive = base->ArchiveTarget;
+	for (std::pair<int, int> const & candidate : candidates) {
+		if (Buildings[candidate.second]->Exit_Object(base) == EXIT_LEFT) {
+			return(EXIT_LEFT);
+		}
+		base->ArchiveTarget = archive;
+	}
+	return(EXIT_BLOCKED);
+}
+
+
+ExitResultType BuildingClass::Exit_Aircraft_At_Building(TechnoClass * base)
+{
+	AircraftClass * air = (AircraftClass *)base;
+
+	air->Set_Height(0);
+	ScenarioInitScope scenarioinit;
+
+	if (IonStormClass::Is_Ion_Storm_Active()) {
+		Cell nearby = air->Nearby_Location(this);
+		if (air->Unlimbo(Coord(nearby, 0), air->Pose_Dir())) {
+			return(EXIT_LEFT);
+		}
+	} else {
+		if (air->Unlimbo(Docking_Coord(), air->Pose_Dir())) {
+			Transmit_Message(RADIO_HELLO, air);
+			Transmit_Message(RADIO_TETHER);
+
+			AbstractClass * rally = Rally_Point_For(air);
+			if (rally != NULL) {
+				air->Assign_Destination(rally);
+				air->Assign_Mission(MISSION_MOVE);
+			}
+			return(EXIT_LEFT);
+		}
+	}
+	return(EXIT_FAILED);
+}
+
+
+ExitResultType BuildingClass::Exit_Aircraft_From_Map_Edge(TechnoClass * base)
+{
+	Cell cell;
+
+	/*
+	 * The aircraft has a pad to land on, so spawn it at the edge of the
+	 * visible map and let it fly in.
+	 */
+	int x = Map.LocalRect.X;
+	cell = Cell(x, -x) + Cell(1, Map.PlayRect.Width) + Cell(Map.LocalRect.Y, Map.LocalRect.Y);
+
+	Cell diff;
+	diff = Center_Coord().As_Cell() - cell;
+
+	if (diff.X - diff.Y > Map.LocalRect.Width) {
+		cell = Cell(cell.X - 1, cell.Y) + Cell(Map.LocalRect.Width, -Map.LocalRect.Width);
+	} else {
+		cell = Cell(cell.X - 1, cell.Y);
+	}
+
+	Cell spawncell = cell;
+	int random = Random_Pick(0, Map.LocalRect.Height);
+	spawncell = spawncell + Cell(random, random);
+
+	ScenarioInitScope scenarioinit;
+	if (base->Unlimbo(Coord(spawncell, 0), DIR_N)) {
+		AbstractClass * rally = Rally_Point_For(base);
+		if (rally != NULL) {
+			base->Assign_Destination(rally);
+			base->Assign_Mission(MISSION_MOVE);
+		} else {
+			cell = base->Nearby_Location(this);
+			if (cell != CELL_NONE) {
+				base->Assign_Destination(&Map[cell]);
+				base->Assign_Mission(MISSION_MOVE);
+			} else {
+				base->Assign_Destination(NULL);
+				base->Assign_Mission(MISSION_MOVE);
+			}
+		}
+		return(EXIT_LEFT);
+	}
+	return(EXIT_FAILED);
+}
+
+
+ExitResultType BuildingClass::Exit_From_Weapons_Factory(TechnoClass * base)
+{
+	if (Mission == MISSION_UNLOAD) {
+		return(EXIT_BLOCKED);	// fail while we're still unloading previous
+	}
+
+	base->ArchiveTarget = Rally_Destination_For(base, Exit_Coord().As_Cell());
+
+	ScenarioInitScope scenarioinit;
+	if (base->Unlimbo(Exit_Coord(), DIR_E)) {
+		base->Mark(MARK_UP);
+		base->Set_Coord(Exit_Coord());
+		base->Mark(MARK_DOWN);
+		Transmit_Message(RADIO_HELLO, base);
+		Transmit_Message(RADIO_TETHER);
+		Assign_Mission(MISSION_UNLOAD);
+		return(EXIT_LEFT);
+	}
+	return(EXIT_FAILED);
+}
+
+
+ExitResultType BuildingClass::Exit_Vehicle_Beside(TechnoClass * base)
+{
+	Cell cell;
+
+	// With no free cell the vehicle waits in the factory, like one behind a busy weapons factory door.
+	Cell const exitcell = Find_Vehicle_Exit_Cell(base);
+	if (exitcell == CELL_NONE) {
+		return(EXIT_BLOCKED);
+	}
+
+	ScenarioInitScope scenarioinit;
+	if (base->Unlimbo(Coord(exitcell, 0), ::Direction(Center_Coord(), Coord(exitcell)).As_Dir256())) {
+
+		Begin_Anim(BANIM_PRODUCTION, false);
+
+		base->Assign_Mission(MISSION_MOVE);
+		base->Assign_Destination(Rally_Destination_For(base, exitcell));
+
+		if (!House->Is_Human_Player()) {
+			base->Assign_Mission(MISSION_GUARD_AREA);
+
+			cell = House->Where_To_Go((FootClass *)base);
+			if (cell != CELL_NONE) {
+				base->Assign_Archive_Target(&Map[cell]);
+				((FootClass *)base)->Queue_Navigation_List(&Map[cell]);
+			} else {
+				base->Assign_Archive_Target(NULL);
+			}
+		}
+
+		return(EXIT_LEFT);
+	}
+	return(EXIT_BLOCKED);
+}
+
+
+ExitResultType BuildingClass::Exit_From_Unit_Factory(TechnoClass * base)
+{
+	Cell cell;
+
+	// Objects standing on the exit cells may move away, so the object waits for a free one.
+	Cell exitcell = Find_Exit_Cell(base);
+	if (exitcell == CELL_NONE) {
+		return(EXIT_BLOCKED);
+	}
+
+	Dir256 dir = ::Direction(Center_Coord(), Coord(exitcell)).As_Dir256();
+
+	Cell to = exitcell;
+	cell = Get_Cell();
+	int x = cell.X;
+	if (to.X >= x + Class->Width()) {
+		to.X -= 1;
+	} else if (to.X < cell.X) {
+		to.X += 1;
+	}
+	int y = cell.Y;
+	if (to.Y >= y + Class->Height()) {
+		to.Y -= 1;
+	} else if (to.Y < cell.Y) {
+		to.Y += 1;
+	}
+
+	/*
+	 * The barracks types have a special exit door location that the
+	 * exiting object should be placed at.
+	 */
+	Coord exitcoord = Coord(to, 0);
+	if (Class->IsGDIBarracks) {
+		if (exitcell.X == x + 1 && exitcell.Y == y + 2) {
+			exitcoord = exitcoord + Class->ExitCoordinate;
+		}
+	}
+	if (Class->IsNODBarracks && exitcell.X == x + 2 && exitcell.Y == y + 2) {
+		exitcoord = exitcoord + Class->ExitCoordinate;
+	}
+
+	ScenarioInitScope scenarioinit;
+	if (base->Unlimbo(exitcoord, dir)) {
+
+		Begin_Anim(BANIM_PRODUCTION, false);
+
+		base->Assign_Mission(MISSION_MOVE);
+		base->Assign_Destination(&Map[exitcell]);
+
+		/*
+		 * When the computer produces a unit, it has the unit guard an
+		 * area around the spot it should head to.
+		 */
+		if (!House->Is_Human_Player()) {
+			base->Assign_Mission(MISSION_GUARD_AREA);
+
+			cell = House->Where_To_Go((FootClass *)base);
+			if (cell != CELL_NONE && Class->ToBuild != RTTI_NONE) {
+				base->Assign_Archive_Target(&Map[cell]);
+				((FootClass *)base)->Queue_Navigation_List(&Map[cell]);
+			} else {
+				base->Assign_Archive_Target(NULL);
+			}
+		}
+
+		return(EXIT_LEFT);
+	}
+	return(EXIT_FAILED);
+}
+
+
+ExitResultType BuildingClass::Exit_From_Barracks(TechnoClass * base)
+{
+	Cell cell;
+	Coord exitcoord;
+
+	// Objects standing on the exit cells may move away, so the object waits for a free one.
+	Cell exitcell = Find_Exit_Cell(base);
+	if (exitcell == CELL_NONE) {
+		return(EXIT_BLOCKED);
+	}
+
+	base->ArchiveTarget = Rally_Point_For(base);
+
+	Coord exitcellcoord(exitcell);
+	Dir256 dir = ::Direction(Center_Coord(), exitcellcoord).As_Dir256();
+
+	Cell to = exitcell;
+	cell = Get_Cell();
+	int x = cell.X;
+	if (to.X >= x + Class->Width()) {
+		to.X -= 1;
+	} else if (to.X < cell.X) {
+		to.X += 1;
+	}
+	int y = cell.Y;
+	if (to.Y >= y + Class->Height()) {
+		to.Y -= 1;
+	} else if (to.Y < cell.Y) {
+		to.Y += 1;
+	}
+
+	/*
+	 * The barracks types have a special exit door location that the
+	 * exiting object should be placed at.
+	 */
+	exitcoord = Coord(to, 0);
+	if (Class->IsGDIBarracks) {
+		if (exitcell.X == x + 1 && exitcell.Y == y + 2) {
+			exitcoord = exitcoord + Class->ExitCoordinate;
+		}
+	}
+	if (Class->IsNODBarracks && exitcell.X == x + 2 && exitcell.Y == y + 2) {
+		exitcoord = exitcoord + Class->ExitCoordinate;
+	}
+
+	ScenarioInitScope scenarioinit;
+	if (base->Unlimbo(exitcoord, dir)) {
+
+		// A hospital or armory also exits its infantry here without having produced them.
+		if (Class->ToBuild == RTTI_INFANTRYTYPE) {
+			Begin_Anim(BANIM_PRODUCTION, false);
+		}
+
+		if (((FootClass *)base)->NavCom != NULL) {
+			base->ArchiveTarget = ((FootClass *)base)->NavCom;
+		}
+
+		InfantryClass * flying_jumpjet = NULL;
+		if (base->Fetch_RTTI() == RTTI_INFANTRY && base->ArchiveTarget != NULL) {
+			InfantryClass * infantry = (InfantryClass *)base;
+			if (infantry->Class->IsJumpJet &&
+				infantry->Should_JumpJet_Fly(infantry->Get_Coord().As_Cell(), base->ArchiveTarget->Center_Coord().As_Cell())) {
+				flying_jumpjet = infantry;
+			}
+		}
+
+		base->Assign_Mission(MISSION_MOVE);
+		if (flying_jumpjet == NULL) {
+		base->Assign_Destination(&Map[exitcell]);
+		}
+
+		/*
+		 * When the computer produces infantry, it has the infantry guard
+		 * an area around the spot it should head to.
+		 */
+		if (!House->Is_Human_Player()) {
+			base->Assign_Mission(MISSION_GUARD_AREA);
+
+			cell = House->Where_To_Go((FootClass *)base);
+			if (cell != CELL_NONE && Class->ToBuild != RTTI_NONE) {
+				base->ArchiveTarget = &Map[cell];
+				((FootClass *)base)->Queue_Navigation_List(&Map[cell]);
+			} else {
+				base->Assign_Archive_Target(NULL);
+			}
+		}
+
+		/*
+		**	Establish radio contact so unload coordination can occur. This
+		**	radio contact should always succeed.
+		*/
+		if (Transmit_Message(RADIO_HELLO, base) == RADIO_ROGER) {
+			Transmit_Message(RADIO_UNLOAD);
+			if (flying_jumpjet != NULL) {
+				flying_jumpjet->Transmit_Message(RADIO_OVER_OUT);
+			}
+		}
+		return(EXIT_LEFT);
+	}
+	return(EXIT_FAILED);
+}
+
+
+ExitResultType BuildingClass::Exit_From_Refinery(TechnoClass * base)
+{
+	Cell cell;
+
+	/*
+	 * A unit exits a refinery to the south west corner and heads off to
+	 * harvest. Infantry cannot leave.
+	 */
+	if (base->Fetch_RTTI() == RTTI_UNIT) {
+
+		cell = Adjacent_Cell(Center_Coord().As_Cell(), FACING_SW);
+
+		ScenarioInitScope scenarioinit;
+		if (base->Unlimbo(Coord(Adjacent_Cell(cell, FACING_S), 0), DIR_SW)) {
+			base->PrimaryFacing.Set(DirType(DIR_S));
+			base->Assign_Mission(MISSION_HARVEST);
+			return(EXIT_LEFT);
+		}
+
+	} else {
+		base->Scatter(COORD_NONE, true, false);
+		return(EXIT_FAILED);
+	}
+	return(EXIT_FAILED);
+}
+
+
+ExitResultType BuildingClass::Place_Computer_Building(TechnoClass * base)
+{
+	Cell cell;
+
+	House->Update_Production_Mode(RTTI_BUILDING);
+	House->Production.Clear_Choice(base->Techno_Type_Class()->Production_Queue());
+
+	/*
+	**	Find the next available spot to place this newly created building. If the
+	**	building could be placed at the desired location, fine. If not, then this
+	**	routine will return failure. The calling routine will probably abandon this
+	**	building in preference to building another.
+	*/
+	BuildingClass * building = (BuildingClass *)base;
+	BaseNodeClass * node = House->Base.Next_Buildable(building->Class->HeapID);
+	Coord placementcoord(0, 0, 0);
+	BuildingTypeClass * buildingtype = building->Class;
+
+	if (buildingtype->Speed == SPEED_FLOAT) {
+
+		// A campaign base structure is placed on its scenario cell whenever it can stand there.
+		bool const keep = node != NULL && node->CellID != Cell(0, 0)
+			&& (House->Is_Naval_Yard_Site(buildingtype, node->CellID) || (Scen->Is_Campaign_Base_AI() && buildingtype->Legal_Placement(node->CellID, House)));
+		Cell const site = keep ? node->CellID : House->Where_To_Place_Naval_Yard(buildingtype);
+
+		// With no site, the node's cell is cleared so that the next choice of the node searches again.
+		if (site == CELL_NONE) {
+			if (node != NULL) {
+				node->CellID = Cell(0, 0);
+			}
+			return(EXIT_FAILED);
+		}
+		if (node != NULL) {
+			node->CellID = site;
+		}
+		placementcoord = Coord(site);
+
+	} else if (node != NULL && node->CellID != Cell(0, 0)) {
+
+		if (!buildingtype->PowersUpBuilding.empty() || House->Can_Build_Here(buildingtype, node->CellID)) {
+			placementcoord = Coord(node->CellID);
+		} else {
+
+			/*
+			**	Find a suitable new spot to place.
+			*/
+			placementcoord = Coord(House->Where_To_Place_Building(buildingtype, HouseClass::Base_Cell_Weight_By_Distance, -1));
+			if (placementcoord == COORD_NONE) {
+				return(EXIT_FAILED);
+			}
+			node->CellID = placementcoord.As_Cell();
+		}
+
+	} else {
+
+		if (buildingtype->PowersUpBuilding.empty()) {
+			placementcoord = Coord(House->Where_To_Place_Building(buildingtype, HouseClass::Base_Cell_Weight_By_Distance, -1));
+		} else {
+			cell = House->Where_To_Place_Upgrade(buildingtype);
+			if (cell != CELL_NONE) {
+				placementcoord = Coord(cell);
+			}
+		}
+
+		if (node != NULL && placementcoord != COORD_NONE) {
+			node->CellID = placementcoord.As_Cell();
+		}
+	}
+
+	if (placementcoord != COORD_NONE) {
+
+		Cell cellnum = placementcoord.As_Cell();
+		switch (((BuildingTypeClass *)base->Class_Of())->Flush_For_Placement(cellnum, House)) {
+
+			default:
+				return(EXIT_FAILED);
+
+			case 1:
+				return(EXIT_BLOCKED);
+
+			case 0:
+				if (base->Unlimbo(placementcoord)) {
+					if (node != NULL) {
+						if (House->Production.Choice(building->Class->Production_Queue()) == building->Class) {
+							House->Production.Clear_Choice(building->Class->Production_Queue());
+						}
+					}
+
+					if (base->CurrentMission == MISSION_NONE && base->MissionQueue == MISSION_CONSTRUCTION) {
+						base->Commence();
+					}
+
+					/*
+					 * When a wall tower is placed, the next base defense node is
+					 * moved to the spot the tower actually appeared at.
+					 */
+					if (building->Class == Rule->WallTower) {
+						int index = House->Base.Nodes.ID(node) + 1;
+						int count = House->Base.Nodes.Count();
+						for (; index < count; index++) {
+							if (House->Base.Nodes[index].Type >= STRUCT_FIRST && BuildingTypes[House->Base.Nodes[index].Type]->IsBaseDefense) {
+								House->Base.Nodes[index].CellID = base->Get_Coord().As_Cell();
+								break;
+							}
+						}
+					}
+					return(EXIT_LEFT);
+				}
+				// fall through
+
+			case 2:
+				if (node == NULL) {
+					return(EXIT_FAILED);
+				} else {
+					int index = House->Base.Nodes.ID(node);
+
+					BuildingTypeClass * nodetype = BuildingTypes[node->Type];
+					if (!nodetype->IsWall && !nodetype->IsGate) {
+						Cell placecell = placementcoord.As_Cell();
+						for (int i = 0; i < House->Base.Nodes.Count(); i++) {
+							if (House->Base.Nodes[i].CellID == placecell) {
+								House->Base.Nodes[i].CellID = Cell(0, 0);
+							}
+						}
+						return(EXIT_FAILED);
+					}
+					House->Base.Nodes.Delete_Index(index);
+				}
+				break;
+		}
+
+	} else {
+
+		if (!buildingtype->PowersUpBuilding.empty()) {
+			if (node != NULL && House->AI_Next_Buildable() == node) {
+				House->Base.Nodes.Delete_Index(House->Base.Nodes.ID(node));
+			}
+		}
+	}
+	return(EXIT_FAILED);
 }
 
 
@@ -3267,7 +3599,16 @@ int BuildingClass::Exit_Object(TechnoClass * base)
  *=============================================================================================*/
 void BuildingClass::Update_Buildables(void)
 {
-	if (House == PlayerPtr && !IsInLimbo && IsDiscoveredByPlayer && IsOn) {
+	if (House == PlayerPtr && !IsInLimbo && DiscoveredBy[PlayerPtr] && IsOn) {
+
+		// This must match the test the sidebar sweep removes cameos by, or the two would add and
+		// remove a cameo in turn. Can_Build's -1 means a type at its build limit, which stays.
+		// Asking this factory first usually saves scanning every building.
+		auto should_be_on_sidebar = [this](ObjectTypeClass const * type) {
+			return(PlayerPtr->Can_Build(type, false, true) != 0
+				&& (type->Can_Be_Built_At(this, false, false, PlayerPtr) || type->Who_Can_Build_Me(true, false, false, PlayerPtr) != NULL));
+		};
+
 		switch (Class->ToBuild) {
 			StructType i;
 			UnitType u;
@@ -3276,7 +3617,7 @@ void BuildingClass::Update_Buildables(void)
 
 			case RTTI_BUILDINGTYPE:
 				for (i = STRUCT_FIRST; i < BuildingTypes.Count(); i++) {
-					if (PlayerPtr->Can_Build((const ObjectTypeClass *)BuildingTypes[i], false, true)) {
+					if (should_be_on_sidebar(BuildingTypes[i])) {
 						Map.Add(RTTI_BUILDINGTYPE, i);
 					}
 				}
@@ -3284,7 +3625,7 @@ void BuildingClass::Update_Buildables(void)
 
 			case RTTI_UNITTYPE:
 				for (u = UNIT_FIRST; u < UnitTypes.Count(); u++) {
-					if (PlayerPtr->Can_Build((const ObjectTypeClass *)UnitTypes[u], false, true)) {
+					if (should_be_on_sidebar(UnitTypes[u])) {
 						Map.Add(RTTI_UNITTYPE, u);
 					}
 				}
@@ -3292,7 +3633,7 @@ void BuildingClass::Update_Buildables(void)
 
 			case RTTI_INFANTRYTYPE:
 				for (f = INFANTRY_FIRST; f < InfantryTypes.Count(); f++) {
-					if (PlayerPtr->Can_Build((const ObjectTypeClass *)InfantryTypes[f], false, true)) {
+					if (should_be_on_sidebar(InfantryTypes[f])) {
 						Map.Add(RTTI_INFANTRYTYPE, f);
 					}
 				}
@@ -3300,7 +3641,7 @@ void BuildingClass::Update_Buildables(void)
 
 			case RTTI_AIRCRAFTTYPE:
 				for (a = AIRCRAFT_FIRST; a < AircraftTypes.Count(); a++) {
-					if (PlayerPtr->Can_Build((const ObjectTypeClass *)AircraftTypes[a], false, true)) {
+					if (should_be_on_sidebar(AircraftTypes[a])) {
 						Map.Add(RTTI_AIRCRAFTTYPE, a);
 					}
 				}
@@ -3339,15 +3680,12 @@ bool BuildingClass::Limbo(void)
 
 	if (!IsInLimbo) {
 
-		if (Class != NULL && Class->IsLaserFencePost) {
+		if (Class->IsLaserFencePost) {
 			Update_Laser_Fence_Connections(false);
 		}
 
 		if (!ScenarioInit) {
-			if (Class != NULL && Class->IsSensorArray) {
-				Disable_Sensor_Array();
-			}
-			if (Class != NULL && !Considered_Vehicle()) {
+			if (!Considered_Vehicle()) {
 				Release_Base_Area();
 			}
 		}
@@ -3368,7 +3706,7 @@ bool BuildingClass::Limbo(void)
 			 * A wall tower that is removed from the map will cause the wall
 			 * segments next to it to recalculate their connection state.
 			 */
-			if (Class != NULL && Class == Rule->WallTower) {
+			if (Class == Rule->WallTower) {
 				for (i = 0; i < FACING_COUNT; i += FACING_COUNT / 4) {
 					Cell c = Adjacent_Cell(cell, (FacingType)i);
 					CellClass * cptr = &Map[c];
@@ -3382,17 +3720,17 @@ bool BuildingClass::Limbo(void)
 			/*
 			 * Gates update the wall segments that they were connected to.
 			 */
-			if (Class != NULL && (Class == Rule->GDIGateOne || Class == Rule->NodGateOne)) {
+			if (Class == Rule->GDIGateOne || Class == Rule->NodGateOne) {
 				Map[Cell(cell - Cell(1, 0))].Wall_Update(false);
 				Map[Cell(cell + Cell(3, 0))].Wall_Update(false);
 			}
 
-			if (Class != NULL && (Class == Rule->GDIGateTwo || Class == Rule->NodGateTwo)) {
+			if (Class == Rule->GDIGateTwo || Class == Rule->NodGateTwo) {
 				Map[Cell(cell - Cell(0, 1))].Wall_Update(false);
 				Map[Cell(cell + Cell(0, 3))].Wall_Update(false);
 			}
 
-			if (Class != NULL && Class->ToTile == NULL) {
+			if (Class->ToTile == NULL) {
 				int w = Class->Width();
 				int h = Class->Height();
 				Cell position = PositionCell;
@@ -3454,7 +3792,7 @@ bool BuildingClass::Limbo(void)
 		}
 
 		if (Class->ToBuild != RTTI_NONE) {
-			House->Update_Factories(Class->ToBuild);
+			House->Update_Factories(*Class);
 		}
 
 		if (Class == Rule->GDIFirestormGenerator) {
@@ -3538,6 +3876,115 @@ AbstractClass * BuildingClass::Greatest_Threat(ThreatType threat, Coord const & 
 }
 
 
+/// <summary>
+/// Stands a new aircraft on this structure's cell, guarding and not in radio contact. Nothing
+/// is refunded on failure.
+/// </summary>
+/// <returns>The aircraft, or null if it could not be created or placed.</returns>
+AircraftClass * BuildingClass::Place_Free_Aircraft(AircraftTypeClass const * type)
+{
+	ScenarioInit++;
+
+	AircraftClass * air = new AircraftClass(type, House);
+	if (air != NULL) {
+		air->HeightAGL = 0;
+		if (air->Unlimbo(Center_Coord(), air->Pose_Dir())) {
+			air->Assign_Mission(MISSION_GUARD);
+		} else {
+			delete air;
+			air = NULL;
+		}
+	}
+
+	ScenarioInit--;
+	return(air);
+}
+
+
+/// <summary>
+/// Gives the house this structure's FreeUnit, refunding it if it cannot be placed. The caller
+/// decides whether the house has earned it.
+/// </summary>
+void BuildingClass::Place_Free_Unit(void)
+{
+	TechnoTypeClass const * type = Class->FreeUnit;
+
+	if (type->Fetch_RTTI() == RTTI_AIRCRAFTTYPE) {
+		AircraftClass * air = Place_Free_Aircraft(static_cast<AircraftTypeClass const *>(type));
+		if (air == NULL) {
+			House->Refund_Money(type->Raw_Cost(), INCOME_REFUND_FREE_UNIT);
+			return;
+		}
+
+		// Only a pad holds the aircraft; another structure keeps its radio for what it docks.
+		if (Class->IsHelipad || Class->IsHoverPad) {
+			air->Transmit_Message(RADIO_HELLO, this);
+			Transmit_Message(RADIO_TETHER);
+		}
+		return;
+	}
+
+	Cell cell = Adjacent_Cell(Center_Coord().As_Cell(), DIR_S);
+
+	bool placed = false;
+	bool harvests = false;
+	FootClass * object = NULL;
+	if (type->Fetch_RTTI() == RTTI_INFANTRYTYPE) {
+		object = new InfantryClass(static_cast<InfantryTypeClass const *>(type), House);
+	} else {
+		UnitTypeClass const * unittype = static_cast<UnitTypeClass const *>(type);
+		harvests = unittype->IsToHarvest || unittype->IsToVeinHarvest;
+		object = new UnitClass(unittype, House);
+	}
+
+	if (object != NULL) {
+
+		/*
+		**	Try to place down the object. If it could not be placed, then try
+		**	to place it in a nearby location.
+		*/
+		if (!object->Unlimbo(cell, DIR_W)) {
+			cell = Map.Nearby_Location(PositionCoord.As_Cell(), type->Speed, Map.Get_Cell_Zone(PositionCoord.As_Cell(), type->MZone), type->MZone, false, Point2D(1,1), true, true, false, false);
+
+			if (cell == CELL_NONE || !object->Unlimbo(cell, DIR_SW)) {
+				Cell newcell = Map.Nearby_Location(PositionCoord.As_Cell(), type->Speed, Map.Get_Cell_Zone(PositionCoord.As_Cell(), type->MZone), type->MZone, false, Point2D(1,1), false, true, false, false);
+
+				/*
+				**	If the object could still not be placed, then refund the money
+				**	to the owner and then bail.
+				*/
+				if (newcell == CELL_NONE || !object->Unlimbo(newcell, DIR_SW)) {
+					House->Refund_Money(type->Raw_Cost(), INCOME_REFUND_FREE_UNIT);
+					delete object;
+				} else {
+					placed = true;
+				}
+			} else {
+				placed = true;
+			}
+		} else {
+			placed = true;
+		}
+
+		if (placed) {
+			if (harvests) {
+				object->Assign_Mission(MISSION_HARVEST);
+			} else {
+				object->Enter_Idle_Mode(true);
+			}
+			object->Commence();
+		}
+	} else {
+
+		/*
+		**	If the object could not be created in the first place, then give
+		**	the full refund price to the owning player.
+		*/
+		House->Refund_Money(type->Cost_Of(House), INCOME_REFUND_FREE_UNIT);
+	}
+}
+
+
 /***********************************************************************************************
  * BuildingClass::Grand_Opening -- Handles construction completed special operations.          *
  *                                                                                             *
@@ -3589,9 +4036,6 @@ void BuildingClass::Grand_Opening(bool captured)
 			if (Class->IsLaserFencePost) {
 				Toggle_Laser_Fence_Post(false);
 			}
-			if (Class->IsSensorArray) {
-				Enable_Sensor_Array();
-			}
 			if (Class->IsMobileWar) {
 				Toggle_Primary();
 			}
@@ -3607,6 +4051,7 @@ void BuildingClass::Grand_Opening(bool captured)
 		House->IsRecalcNeeded = true;
 
 		HasOpened = true;
+		Update_Sensor_Array();
 
 		/*
 		**	Adjust the owning house according to the power, drain, and Tiberium capacity that
@@ -3621,69 +4066,22 @@ void BuildingClass::Grand_Opening(bool captured)
 		**	Tiberium Refineries get a free harvester. Add a harvester to the
 		**	reinforcement list at this time.
 		*/
-		if (Class->FreeUnit != NULL && !ScenarioInit && !captured && !Debug_Map && (!House->Is_Human_Player() || PurchasePrice == 0 || PurchasePrice > Class->Raw_Cost())) {
-			Cell cell = Adjacent_Cell(Center_Coord().As_Cell(), DIR_S);
-
-			bool placed = false;
-			UnitClass * unit = new UnitClass(Class->FreeUnit, House);
-			if (unit != NULL) {
-
-				/*
-				**	Try to place down the harvesters. If it could not be placed, then try
-				**	to place it in a nearby location.
-				*/
-				if (!unit->Unlimbo(cell, DIR_W)) {
-					cell = Map.Nearby_Location(PositionCoord.As_Cell(), SPEED_WHEEL, Map.Get_Cell_Zone(PositionCoord.As_Cell(), unit->Class->MZone), unit->Class->MZone, false, Point2D(1,1), true, true, false, false);
-
-					if (cell == CELL_NONE || !unit->Unlimbo(cell, DIR_SW)) {
-						Cell newcell = Map.Nearby_Location(PositionCoord.As_Cell(), SPEED_WHEEL, Map.Get_Cell_Zone(PositionCoord.As_Cell(), unit->Class->MZone), unit->Class->MZone, false, Point2D(1,1), false, true, false, false);
-
-						/*
-						**	If the harvester could still not be placed, then refund the money
-						**	to the owner and then bail.
-						*/
-						if (newcell == CELL_NONE || !unit->Unlimbo(newcell, DIR_SW)) {
-							House->Refund_Money(unit->Class->Raw_Cost());
-							delete unit;
-						} else {
-							placed = true;
-						}
-					} else {
-						placed = true;
-					}
-				} else {
-					placed = true;
-				}
-
-				if (placed) {
-					unit->Assign_Mission(MISSION_HARVEST);
-					unit->Commence();
-				}
-			} else {
-
-				/*
-				**	If the harvester could not be created in the first place, then give
-				**	the full refund price to the owning player.
-				*/
-				House->Refund_Money(Class->FreeUnit->Cost_Of(House));
-			}
+		if (Class->FreeUnit != NULL && !ScenarioInit && !captured && !Debug_Map) {
+			Place_Free_Unit();
 		}
 
-		/*
-		**	Helicopter pads get a free attack helicopter.
-		*/
-		if (!Rule->IsSeparate && Class->IsHoverPad && !captured && Rule->PadAircraft.Count() > 0) {
-			ScenarioInit++;
-			AircraftClass * air = new AircraftClass(Rule->PadAircraft[0], House);
-			if (air) {
-				air->HeightAGL = 0;
-				if (air->Unlimbo(Center_Coord(), air->Pose_Dir())) {
-					air->Assign_Mission(MISSION_GUARD);
-					air->Transmit_Message(RADIO_HELLO, this);
-					Transmit_Message(RADIO_TETHER);
-				}
+		if (Class->Speed == SPEED_FLOAT && Class->ToBuild == RTTI_UNITTYPE && !ScenarioInit && !Debug_Map) {
+			Assign_Default_Naval_Rally_Point();
+		}
+
+		// A structure priced without the pad aircraft gets none, even when its own could not be placed.
+		bool const gives_aircraft = Class->FreeUnit != NULL && Class->FreeUnit->Fetch_RTTI() == RTTI_AIRCRAFTTYPE;
+		if (!Rule->IsSeparate && Class->IsHoverPad && !captured && Rule->PadAircraft.Count() > 0 && !gives_aircraft) {
+			AircraftClass * air = Place_Free_Aircraft(Rule->PadAircraft[0]);
+			if (air != NULL) {
+				air->Transmit_Message(RADIO_HELLO, this);
+				Transmit_Message(RADIO_TETHER);
 			}
-			ScenarioInit--;
 		}
 	}
 }
@@ -3752,66 +4150,24 @@ void BuildingClass::Repair(int control)
 }
 
 
-/***********************************************************************************************
- * BuildingClass::Sell_Back -- Controls the sell back (demolish) operation.                    *
- *                                                                                             *
- *    This routine will initiate or stop the sell back process for a building. It is called    *
- *    when the player clicks on a building when the sell mode is active.                       *
- *                                                                                             *
- * INPUT:   control  -- The action to perform. 0 = turn deconstruction off, 1 = deconstruct,   *
- *                      -1 = toggle deconstruction state.                                      *
- *                                                                                             *
- * OUTPUT:  none                                                                               *
- *                                                                                             *
- * WARNINGS:   none                                                                            *
- *                                                                                             *
- * HISTORY:                                                                                    *
- *   06/25/1995 JLB : Created.                                                                 *
- *=============================================================================================*/
-void BuildingClass::Sell_Back(int control)
+/// <summary>
+/// Starts a sale unless the building is already deconstructing or has an armed charge.
+/// Without buildup artwork, only a firestorm wall can be sold, and it disappears immediately.
+/// </summary>
+void BuildingClass::Sell_Back()
 {
 	if (HasBuildupData) {
-		bool decon = false;
-		switch (control) {
-			case -1:
-				decon = (Mission != MISSION_DECONSTRUCTION);
-				break;
+		if (Mission == MISSION_DECONSTRUCTION) return;
+		if (IsGoingToBlow) return;
 
-			case 1:
-				if (Mission == MISSION_DECONSTRUCTION) return;
-				if (IsGoingToBlow) return;
-				decon = true;
-				break;
+		Assign_Mission(MISSION_DECONSTRUCTION);
+		Commence();
 
-			case 0:
-				if (Mission != MISSION_DECONSTRUCTION) return;
-				decon = false;
-				break;
-
-			default:
-				break;
-		}
-
-		/*
-		**	At this point, we know that the repair state has changed. Perform
-		**	appropriate action.
-		*/
-		if (decon) {
-			Assign_Mission(MISSION_DECONSTRUCTION);
-			Commence();
-			//if (House->Is_Player_Control()) {
-			//	Clicked_As_Target(PlayerPtr->Class->House);
-			//}
-		}
 		if (House->Is_Player_Control()) {
 			Sound_Effect(Rule->GenericClick);
 		}
 	} else {
 		if (Class->IsFirestormWall) {
-			/// The results of these two calls are discarded.
-			Class->Cost_Of(House);
-			House->Is_Human_Player();
-			//
 			Limbo();
 			Delete_Me();
 		}
@@ -3851,7 +4207,7 @@ ActionType BuildingClass::What_Action(ObjectClass const * object, bool disallow_
 
 	if (action == ACTION_SELF) {
 		int index;
-		if (StunDuration == 0 && Class->Is_Factory() && PlayerPtr == House && *House->Factory_Counter(Class->ToBuild) > 1) {
+		if (StunDuration == 0 && Class->Is_Factory() && PlayerPtr == House && House->Production.Has_Multiple_Factories(*Class)) {
 			switch (Class->ToBuild) {
 				case RTTI_INFANTRYTYPE:
 				case RTTI_INFANTRY:
@@ -3880,10 +4236,7 @@ ActionType BuildingClass::What_Action(ObjectClass const * object, bool disallow_
 
 	// Offer the attack only where the weapon could take the shot, CTRL key or not.
 	if (action == ACTION_ATTACK && PrimaryWeapon != NULL) {
-		bool engageable = PrimaryWeapon->Bullet->IsAntiGround
-			|| (object->In_Air() && PrimaryWeapon->Bullet->IsAntiAircraft);
-
-		if (!In_Range((ObjectClass *)object, 0) || !engageable) {
+		if (!Has_Weapon_That_May_Hit(object) || !In_Range((ObjectClass *)object)) {
 			action = ACTION_NONE;
 		} else if (Class->IsEMPulseCannon || Class->IsLimpetMine) {
 			action = ACTION_NONE;
@@ -3896,13 +4249,13 @@ ActionType BuildingClass::What_Action(ObjectClass const * object, bool disallow_
 	if (action == ACTION_MOVE || action == ACTION_NOMOVE) {
 		if (!Can_Player_Move()) {
 			action = ACTION_SELECT;
-		} else if (Class->ToBuild == RTTI_INFANTRYTYPE || Class->ToBuild == RTTI_UNITTYPE || Class->ToBuild == RTTI_AIRCRAFTTYPE) {
+		} else if (Is_Move_Override()) {
 			bool altdown = (Keyboard->Down(Options.KeyForceMove1) || Keyboard->Down(Options.KeyForceMove2));
-			if (!altdown) {
+			if (altdown != Options.AltToRally) {
 				action = ACTION_SELECT;
 			} else {
 				Cell cell = object->Center_Coord().As_Cell();
-				if (Class->ToBuild != RTTI_AIRCRAFTTYPE) {
+				if (Class->ToBuild != RTTI_AIRCRAFTTYPE && !Uses_Vehicle_Rally_Rule(Class)) {
 					if (!Is_In_Same_Zone(cell)) {
 						action = ACTION_NOMOVE;
 					}
@@ -3949,7 +4302,9 @@ ActionType BuildingClass::What_Action(Cell const & cell, bool check_fog, bool di
 	}
 
 	if (action == ACTION_RALLY_TO_POINT) {
-		if (Class->ToBuild != RTTI_AIRCRAFTTYPE) {
+		// A service depot also serves aircraft, so its rally point may be any cell an aircraft could reach.
+		// A vehicle factory takes any cell, because each vehicle heads for the nearest cell it can reach.
+		if (Class->ToBuild != RTTI_AIRCRAFTTYPE && !Class->IsCanUnitRepair && !Uses_Vehicle_Rally_Rule(Class)) {
 			if (!Is_In_Same_Zone(cell)) {
 				action = ACTION_NOMOVE;
 			}
@@ -3964,7 +4319,7 @@ ActionType BuildingClass::What_Action(Cell const & cell, bool check_fog, bool di
 	**	is held down.
 	*/
 	if (action == ACTION_ATTACK && PrimaryWeapon != NULL) {
-		if (!PrimaryWeapon->Bullet->IsAntiGround) {
+		if (!Has_Weapon_That_May_Hit(&Map[cell])) {
 			action = ACTION_NONE;
 		} else if (Class->IsEMPulseCannon || Class->IsLimpetMine) {
 			action = ACTION_NONE;
@@ -4191,20 +4546,24 @@ FireErrorType BuildingClass::Can_Fire(AbstractClass * target, int which) const
  *=============================================================================================*/
 bool BuildingClass::Toggle_Primary(void)
 {
-	if (Class->ToBuild == RTTI_NONE) {
+	std::uint16_t const served = std::uint16_t(Class->Served_Categories());
+	if (served == 0) {
 		return(IsLeader);
 	}
 
-	if (IsLeader) {
+	if ((PrimaryCategories & served) == served) {
+		PrimaryCategories = 0;
 		IsLeader = false;
 	} else {
 		for (int index = 0; index < Buildings.Count(); index++) {
 			BuildingClass * building = Buildings[index];
 
-			if (!building->IsInLimbo && building->House == House && building->Class->ToBuild == Class->ToBuild) {
-				building->IsLeader = false;
+			if (building != this && !building->IsInLimbo && building->House == House && building->Class->ToBuild == Class->ToBuild) {
+				building->PrimaryCategories &= std::uint16_t(~served);
+				building->IsLeader = (building->PrimaryCategories != 0);
 			}
 		}
+		PrimaryCategories = served;
 		IsLeader = true;
 		if (House->Is_Player_Control()) {
 			Speak(VOX_PRIMARY_SELECTED);
@@ -4212,6 +4571,15 @@ bool BuildingClass::Toggle_Primary(void)
 	}
 	Mark(MARK_CHANGE);
 	return(IsLeader);
+}
+
+
+/// <summary>
+/// Reports whether this factory is its house's primary factory for the production category.
+/// </summary>
+bool BuildingClass::Is_Primary_For(ProdCategoryType category) const
+{
+	return(category >= PRODCAT_FIRST && category < PRODCAT_MAX && (PrimaryCategories & (1u << category)) != 0);
 }
 
 
@@ -4237,22 +4605,19 @@ bool BuildingClass::Captured(HouseClass * newowner)
 {
 	if (newowner != House) {
 
-		if (Class->IsCloakGenerator) {
-			newowner->HasCloakGenerator = true;
-		}
-
 		/*
 		**	Make sure the capturer isn't spying on his own building, and if
 		**	it was a radar facility, update the target house's RadarSpied field.
 		*/
-		if (SpiedBy & (1<<(newowner->Class->House)) ) {
-			SpiedBy -= (1<<(newowner->Class->House));
+		if (SpiedBy[newowner]) {
+			SpiedBy.Clear(newowner);
 			if (Class->IsRadar) {
 				Update_Radar_Spied();
 			}
 		}
 
 		IsLeader = false;
+		PrimaryCategories = 0;
 
 		if (Class->IsLaserFencePost) {
 			Update_Laser_Fence_Connections(0);
@@ -4269,9 +4634,7 @@ bool BuildingClass::Captured(HouseClass * newowner)
 		/*
 		**	Add this building to the list of buildings captured this game. For internet stats purposes.
 		*/
-		if (Session.Type == GAME_INTERNET) {
-			newowner->CapturedBuildings->Increment_Unit_Total (Class->HeapID);
-		}
+		newowner->CapturedBuildings->Increment_Unit_Total(Class->HeapID);
 
 		/*
 		**	If there is something loaded, then it gets captured as well.
@@ -4301,10 +4664,9 @@ bool BuildingClass::Captured(HouseClass * newowner)
 		/*
 		**	Abort any computer production in progress.
 		*/
-		if (Factory) {
-			Factory->Abandon();
-			delete (FactoryClass *)Factory;
-			Factory = NULL;
+		while (FactoryClass * factory = House->Production.Own_Factory(*this)) {
+			factory->Abandon();
+			delete factory;
 		}
 
 		/*
@@ -4330,6 +4692,7 @@ bool BuildingClass::Captured(HouseClass * newowner)
 			CurrentCloakRadius = 1;
 			Cloaking_AI(true);
 		}
+		Disable_Sensors();
 
 		BASECLASS::Captured(newowner);
 
@@ -4371,19 +4734,16 @@ bool BuildingClass::Captured(HouseClass * newowner)
 		}
 
 		/*
-		**	Perform a look operation when captured if it was the player
-		**	that performed the capture.
+		**	Perform a look operation when captured.
 		*/
-		if (House->Is_Player_Control()) {
-			Look(false);
-		}
+		Look(false);
 
 		/*
 		**	If it was spied upon by the player who just captured it, clear the
 		**	spiedby flag for that house.
 		*/
-		if (SpiedBy & (1 << (newowner->Class->House))) {
-			SpiedBy &= ~(1 << (newowner->Class->House));
+		if (SpiedBy[newowner]) {
+			SpiedBy.Clear(newowner);
 		}
 
 		Update_Anim_Appearance();
@@ -4393,8 +4753,8 @@ bool BuildingClass::Captured(HouseClass * newowner)
 		}
 
 		if (Class->ToBuild != RTTI_NONE) {
-			oldowner->Update_Factories(Class->ToBuild);
-			newowner->Update_Factories(Class->ToBuild);
+			oldowner->Update_Factories(*Class);
+			newowner->Update_Factories(*Class);
 		}
 
 		if (was_in_radio_contact && tech != NULL) {
@@ -4497,6 +4857,9 @@ MoveType BuildingClass::Can_Enter_Cell(CellClass const * cell, FacingType dir, i
 bool BuildingClass::Can_Demolish(void) const
 {
 	if (Class->IsUnsellable) return(false);
+
+	// A deployed vehicle leaves by undeploying, so the sell cursor refuses it.
+	if (Considered_Vehicle()) return(false);
 
 	if (HasBuildupData && BState != BSTATE_CONSTRUCTION && Mission != MISSION_DECONSTRUCTION && Mission != MISSION_CONSTRUCTION) {
 		//if (*this == STRUCT_REFINERY && Is_Something_Attached()) return(false);
@@ -4752,7 +5115,6 @@ int BuildingClass::Do_MISSION_CONSTRUCTION(void)
 				if (!Class->IsLaserFence) {
 					PrimaryFacing.Set(Class->StartFace);
 				}
-				Class->Free_Buildup_Data();
 			}
 			break;
 
@@ -4792,23 +5154,9 @@ bool BuildingClass::Can_Be_Undeployed(void)
 }
 
 
-/***********************************************************************************************
- * BuildingClass::Mission_Deconstruction -- Handles building deconstruction.                   *
- *                                                                                             *
- *    This state machine is only used when the building is deconstructing as a result of       *
- *    selling.  When this mission is finished, the building will no longer exist.              *
- *                                                                                             *
- * INPUT:   none                                                                               *
- *                                                                                             *
- * OUTPUT:  Returns with the number of game frames to delay before calling this routine again. *
- *                                                                                             *
- * WARNINGS:   none                                                                            *
- *                                                                                             *
- * HISTORY:                                                                                    *
- *   06/25/1995 JLB : Created.                                                                 *
- *   08/13/1995 JLB : Enable selling of units on a repair bay.                                 *
- *   08/20/1995 JLB : Scatters infantry from scattered starting points.                        *
- *=============================================================================================*/
+/// <summary>
+/// Processes a sale or undeployment and returns the delay until the next mission update.
+/// </summary>
 int BuildingClass::Do_MISSION_DECONSTRUCTION(void)
 {
 	int i;
@@ -4842,7 +5190,7 @@ int BuildingClass::Do_MISSION_DECONSTRUCTION(void)
 				TechnoClass * tech = Contact_With_Whom();
 				Transmit_Message(RADIO_OVER_OUT);
 				if (IsOwnedByPlayer) Speak(VOX_UNIT_SOLD);
-				tech->Sell_Back(1);
+				tech->Sell_Back();
 				Assign_Mission(MISSION_GUARD);
 				return(1);
 			}
@@ -4850,7 +5198,7 @@ int BuildingClass::Do_MISSION_DECONSTRUCTION(void)
 			if (UpgradeLevel) {
 				const BuildingTypeClass *upgrade = Upgrades[UpgradeLevel - 1];
 				BuildingClass *uptr = (BuildingClass *)upgrade->Create_One_Of(House);
-				House->Refund_Money(uptr->Refund_Amount());
+				House->Refund_Money(uptr->Refund_Amount(), INCOME_SOLD_UPGRADE);
 				delete uptr;
 				Remove_Upgrade();
 				House->RecalcPower = true;
@@ -4897,12 +5245,7 @@ int BuildingClass::Do_MISSION_DECONSTRUCTION(void)
 			Transmit_Message(RADIO_OVER_OUT);
 			if (!IsTethered) {
 
-				/*
-				**	The crew will evacuate from the building. The number of crew
-				**	members leaving is equal to the unrecovered cost of the building
-				**	divided by 100 (the typical cost of a minigunner infantryman).
-				*/
-				if (ArchiveTarget == NULL && Class->UndeploysInto == NULL) {
+				if (!IsUndeploying) {
 					int count = How_Many_Survivors();
 					bool engineer = false;
 
@@ -4914,20 +5257,23 @@ int BuildingClass::Do_MISSION_DECONSTRUCTION(void)
 						occupy++;
 					}
 
-					while (count) {
+					for (; count > 0; --count) {
 
 						/*
 						**	Ensure that the player only gets ONE engineer and not from a captured
 						**	construction yard.
 						*/
-						const InfantryTypeClass * typ = Crew_Type();
-						while (typ->IsEngineer && engineer) {
+						InfantryTypeClass const * typ = Crew_Type();
+						constexpr int MAX_ENGINEER_REROLLS = 64;
+						for (int retry = 0; retry < MAX_ENGINEER_REROLLS && engineer && typ != nullptr && typ->IsEngineer; ++retry) {
 							typ = Crew_Type();
+						}
+						if (typ == nullptr || (engineer && typ->IsEngineer)) {
+							continue;
 						}
 						if (typ->IsEngineer) engineer = true;
 
-						InfantryClass * infantry = NULL;
-						if (typ != NULL) infantry = new InfantryClass(typ, House);
+						InfantryClass * infantry = new InfantryClass(typ, House);
 						if (infantry != NULL) {
 							ScenarioInit++;
 
@@ -4949,7 +5295,6 @@ int BuildingClass::Do_MISSION_DECONSTRUCTION(void)
 							}
 							ScenarioInit--;
 						}
-						count--;
 					}
 				}
 
@@ -4974,17 +5319,9 @@ int BuildingClass::Do_MISSION_DECONSTRUCTION(void)
 			if (IsReadyToCommence) {
 				House->IsRecalcNeeded = true;
 				Assign_Target(NULL);
-				if (IsOwnedByPlayer && Class->UndeploysInto == NULL) Speak(VOX_STRUCTURE_SOLD);
+				if (IsOwnedByPlayer && !IsUndeploying) Speak(VOX_STRUCTURE_SOLD);
 
-				/*
-				**	Construction yards that deconstruct, really just revert back
-				**	to an MCV.
-				*/
-				if (Class->UndeploysInto != NULL &&
-					(Class->Is_Mobile_Deployer() ||
-					Class->Can_Always_Undeploy() ||
-					(Session.Type != GAME_NORMAL && ArchiveTarget != NULL && House->Is_Human_Player() && (Session.Type == GAME_NORMAL || Session.Options.MCVRedeploy)))
-				) {
+				if (IsUndeploying && (!Class->IsConstructionYard || (Session.Type != GAME_NORMAL && Session.Options.MCVRedeploy))) {
 
 					if (Class->IsArtillary && (BarrelPitch.Current() != Class->StartPitch || PrimaryFacing.Current() != Class->StartFace)) {
 						BarrelPitch.Set_Desired(Class->StartPitch);
@@ -5042,7 +5379,8 @@ int BuildingClass::Do_MISSION_DECONSTRUCTION(void)
 							unit->Strength = std::max(unit->Strength, 1);
 							unit->ActLike = ActLike;
 							unit->Group = Group;
-							unit->Veterancy.Experience = Veterancy.Experience;
+							ControlGroups.Transfer(this, unit);
+							unit->Veterancy.Set_Experience(Veterancy.Get_Experience(), false);
 							unit->LimpetType = LimpetType;
 							unit->LimpetSpeedFactor = LimpetSpeedFactor;
 
@@ -5079,10 +5417,11 @@ int BuildingClass::Do_MISSION_DECONSTRUCTION(void)
 							**	If, for some strange reason, the MCV could not be placed on the
 							**	map, then give the player some money to compensate.
 							*/
-							House->Refund_Money(money);
+							House->Refund_Money(money, INCOME_REFUND_UNDEPLOY);
+							delete unit;
 						}
 					} else {
-						House->Refund_Money(Refund_Amount());
+						House->Refund_Money(Refund_Amount(), INCOME_REFUND_UNDEPLOY);
 					}
 					Detach_All();
 					Delete_Me();
@@ -5114,7 +5453,7 @@ int BuildingClass::Do_MISSION_DECONSTRUCTION(void)
 					/*
 					**	The player gets part of the money back for the sell.
 					*/
-					House->Refund_Money(Refund_Amount());
+					House->Refund_Money(Refund_Amount(), INCOME_SOLD_BUILDING);
 					//House->Stole(-Refund_Amount());
 					Limbo();
 
@@ -5122,7 +5461,7 @@ int BuildingClass::Do_MISSION_DECONSTRUCTION(void)
 					int i = storage->First_Used_Slot();
 					while (i != -1) {
 						int amount = storage->Decrease_Amount(storage->Get_Amount(i), i);
-						House->Harvested(amount, TiberiumType(i));
+						House->Harvested(amount, TiberiumType(i), INCOME_NONE);
 						i = storage->First_Used_Slot();
 					}
 
@@ -5218,7 +5557,9 @@ int BuildingClass::Do_MISSION_ATTACK(void)
 						} else {
 							if (error == FIRE_OK) {
 								Fire_At(TarCom, 0);
-								Fire_At(TarCom, 1);
+								if (TarCom != nullptr && Weapon_May_Hit(TarCom, 1)) {
+									Fire_At(TarCom, 1);
+								}
 								Status = SAM_READY;
 							}
 						}
@@ -5287,8 +5628,12 @@ int BuildingClass::Do_MISSION_ATTACK(void)
 		case FIRE_OK:
 			if (UpgradeLevel != 0 && Upgrades[0] != NULL) {
 				if (Upgrades[0]->Is_Two_Shooter()) {
-					Fire_At(TarCom, 0);
-					Fire_At(TarCom, 1);
+					if (Weapon_May_Hit(TarCom, 0)) {
+						Fire_At(TarCom, 0);
+					}
+					if (TarCom != nullptr && Weapon_May_Hit(TarCom, 1)) {
+						Fire_At(TarCom, 1);
+					}
 				}
 			} else {
 				Fire_At(TarCom, primary);
@@ -5446,8 +5791,7 @@ int BuildingClass::Do_MISSION_REPAIR(void)
 				IsReadyToCommence = false;
 				BuildingStage.Set_Stage(0);
 				BuildingStage.Set_Rate(1);
-				Ammo--;
-				Ammo = std::max(Ammo, 0);
+				Reduce_Ammunition();
 				break;
 
 			case DURING:
@@ -5486,8 +5830,7 @@ int BuildingClass::Do_MISSION_REPAIR(void)
 				IsReadyToCommence = false;
 				BuildingStage.Set_Stage(0);
 				BuildingStage.Set_Rate(1);
-				Ammo--;
-				Ammo = std::max(Ammo, 0);
+				Reduce_Ammunition();
 				break;
 
 			case DURING:
@@ -5495,9 +5838,9 @@ int BuildingClass::Do_MISSION_REPAIR(void)
 				if (BuildingStage.Fetch_Stage() >= (Rule->IRepairRate * TICKS_PER_MINUTE)) {
 					FootClass *contact = (FootClass *)Contact_With_Whom();
 					if (contact->Veterancy.Is_Dumbass()) {
-						contact->Veterancy.Set_Veteran(true);
+						contact->Veterancy.Set_Veteran();
 					} else {
-						contact->Veterancy.Set_Elite(true);
+						contact->Veterancy.Set_Elite();
 					}
 					Exit_Object(Cargo.Detach_Object());
 					Assign_Mission(MISSION_GUARD);
@@ -5537,14 +5880,8 @@ int BuildingClass::Do_MISSION_REPAIR(void)
 					**	distance check.  Fixed-wing aircraft are very inaccurate with
 					**	their landings.
 					*/
-					CLSID clsid = CLSID_NULL;
-					if (tech != NULL && tech->Locomotion != NULL) {
-						IPersistPtr persist(tech->Locomotion);
-						if (persist != NULL) {
-							persist->GetClassID(&clsid);
-						}
-					}
-					bool hover = (clsid == CLSID_HoverLocomotion) != 0;
+					ClassID const clsid = Locomotion_Class_ID(tech->Locomotion.get());
+					bool hover = (clsid == ClassID_HoverLocomotion) != 0;
 					if (hover) {
 						distance = 0x96;
 					}
@@ -5552,7 +5889,7 @@ int BuildingClass::Do_MISSION_REPAIR(void)
 						Status = IDLE;
 						return(TICKS_PER_SECOND/4);
 					}
-					if (!IonStormClass::Is_Ion_Storm_Active() && tech != NULL && tech->Locomotion != NULL) {
+					if (!IonStormClass::Is_Ion_Storm_Active()) {
 						tech->Locomotion->Power_On();
 					}
 					break;
@@ -5599,24 +5936,7 @@ int BuildingClass::Do_MISSION_REPAIR(void)
 						if (!damaged && !manual_reload || !roger && !all_done) {
 							if (((FootClass *)client)->HealthRatio == Rule->ConditionGreen) {
 								if (!((FootClass *)client)->Locomotion->Is_Powered()) {
-									FootClass * mover = dynamic_cast<FootClass *>(Contact_With_Whom());
-									mover->Locomotion->Power_On();
-									if (mover->ArchiveTarget != NULL && !mover->House->Is_Human_Player()) {
-										mover->Assign_Mission(MISSION_MOVE);
-										mover->Assign_Destination(mover->ArchiveTarget);
-										mover->ArchiveTarget = NULL;
-										mover->NearbyObject = NULL;
-										Transmit_Message(RADIO_OVER_OUT);
-									} else {
-										Cell exit = Find_Exit_Cell(Contact_With_Whom());
-										if (exit != CELL_NONE) {
-											mover->Assign_Mission(MISSION_MOVE);
-											mover->Assign_Destination(&Map[exit]);
-											mover->ArchiveTarget = NULL;
-											Transmit_Message(RADIO_OVER_OUT);
-											mover->NearbyObject = NULL;
-										}
-									}
+									Exit_Object_After_Repairs_Done();
 								}
 							}
 						} else {
@@ -5626,7 +5946,7 @@ int BuildingClass::Do_MISSION_REPAIR(void)
 							**	sell it back to get some money.
 							*/
 							if (client->IsUseless && !client->House->Is_Human_Player()) {
-								client->Sell_Back(1);
+								client->Sell_Back();
 								Status = INITIAL;
 								IsReadyToCommence = true;
 							} else {
@@ -5705,24 +6025,7 @@ int BuildingClass::Do_MISSION_REPAIR(void)
 								Begin_Anim(BANIM_SPECIAL_THREE, false);
 								Begin_Anim(BANIM_ACTIVE_ONE, false);
 								Status = IDLE;
-
-								FootClass * foot = dynamic_cast<FootClass *>(Contact_With_Whom());
-								if (foot->ArchiveTarget != NULL && !foot->House->Is_Human_Player()) {
-									foot->Assign_Mission(MISSION_MOVE);
-									foot->Assign_Destination(foot->ArchiveTarget);
-									foot->ArchiveTarget = NULL;
-									Transmit_Message(RADIO_OVER_OUT);
-									foot->NearbyObject = NULL;
-								} else {
-									Cell exit = Find_Exit_Cell(Contact_With_Whom());
-									if (exit != CELL_NONE) {
-										foot->Assign_Mission(MISSION_MOVE);
-										foot->Assign_Destination(&Map[exit]);
-										Transmit_Message(RADIO_OVER_OUT);
-										foot->NearbyObject = NULL;
-										return(1);
-									}
-								}
+								Exit_Object_After_Repairs_Done();
 								return(1);
 							}
 							break;
@@ -5746,9 +6049,11 @@ int BuildingClass::Do_MISSION_REPAIR(void)
 			case INITIAL:
 				if (Transmit_Message(RADIO_NEED_TO_MOVE) == RADIO_ROGER && Transmit_Message(RADIO_PREPARED) == RADIO_NEGATIVE) {
 					Begin_Mode(BSTATE_ACTIVE);
-					Contact_With_Whom()->Assign_Mission(MISSION_SLEEP);
+					auto techno = Contact_With_Whom();
+					techno->Assign_Mission(MISSION_SLEEP);
 					Status = DURING;
-					return(int(Rule->ReloadRate * TICKS_PER_MINUTE)); //return(1);
+					double reload_rate = techno->TClass->Get_Reload_Rate();
+					return(int(reload_rate * TICKS_PER_MINUTE));
 				}
 				if (In_Radio_Contact()) {
 					Contact_With_Whom()->Advance_Waypoint_Path();
@@ -5789,14 +6094,9 @@ int BuildingClass::Do_MISSION_REPAIR(void)
 						Assign_Mission(MISSION_GUARD);
 						return(1);
 					} else {
-						//fixed pfrac = Saturate(House->Power_Fraction(), 1);
-						//if (pfrac < fixed::_1_2) pfrac = fixed::_1_2;
-						//int time;// = Inverse(pfrac) * Rule->ReloadRate * TICKS_PER_MINUTE;
-//						int time = std::clamp((int)(TICKS_PER_SECOND * Saturate(House->Power_Fraction(), 1)), 0, TICKS_PER_SECOND);
-//						time = (TICKS_PER_SECOND*3) - time;
-						//IsReadyToCommence = false;
-						//return(time);
-						return(int(Rule->ReloadRate * TICKS_PER_MINUTE)); //return(1);
+						auto techno = Contact_With_Whom();
+						double reload_rate = techno->TClass->Get_Reload_Rate();
+						return(int(reload_rate * TICKS_PER_MINUTE));
 					}
 				//}
 				break;
@@ -5827,6 +6127,11 @@ int BuildingClass::Do_MISSION_REPAIR(void)
 int BuildingClass::Do_MISSION_MISSILE(void)
 {
 	if (Class->IsNukeSilo) {
+		if (LastSuperWeaponIndex < 0 || LastSuperWeaponIndex >= SuperWeaponTypes.Count()) {
+			Assign_Mission(MISSION_GUARD);
+			return(1);
+		}
+
 		enum {
 			INITIAL,
 			DOOR_OPENING,
@@ -6001,7 +6306,7 @@ int BuildingClass::Do_MISSION_MISSILE(void)
 							Status = DONE;
 							return(1);
 						} else {
-							bullet->Release();
+							delete bullet;
 							Begin_Mode(BSTATE_IDLE);	// keep the door closed.
 							Assign_Mission(MISSION_GUARD);
 							return(4 * TICKS_PER_SECOND);
@@ -6228,13 +6533,10 @@ int BuildingClass::Do_MISSION_UNLOAD(void)
 			**	Start the door opening.
 			*/
 			case INITIAL:
-				{
-					TechnoClass * contact = Contact_With_Whom();
-					if (contact != NULL && contact->Fetch_RTTI() == RTTI_UNIT && contact->IsActive && !contact->IsInLimbo) {
-						unit = (UnitClass *)contact;
-						unit->Assign_Mission(MISSION_GUARD);
-						unit->Commence();
-					}
+				unit = (UnitClass *)Contact_With_Whom();
+				if (unit) {
+					unit->Assign_Mission(MISSION_GUARD);
+					unit->Commence();
 				}
 				Door.Open_Door(Class->DeployTime);
 				Status = CLEAR_BIB;
@@ -6260,48 +6562,36 @@ int BuildingClass::Do_MISSION_UNLOAD(void)
 			*/
 			case OPEN:
 				if (Door.Is_Door_Open()) {
-					TechnoClass * contact = Contact_With_Whom();
-					if (contact != NULL && contact->Fetch_RTTI() == RTTI_UNIT && contact->IsActive && !contact->IsInLimbo) {
-						unit = (UnitClass *)contact;
+					unit = (UnitClass *)Contact_With_Whom();
+					if (unit) {
 						unit->Assign_Mission(MISSION_MOVE);
 
-						CLSID clsid = CLSID_NULL;
-						if (unit->Locomotion != NULL) {
-							IPersistPtr persist(unit->Locomotion);
-							if (persist != NULL) {
-								persist->GetClassID(&clsid);
-							}
-						}
+						ClassID const clsid = Locomotion_Class_ID(unit->Locomotion.get());
 
-						if (clsid == CLSID_TunnelLocomotion) {
-							IPiggybackPtr piggy(unit->Locomotion);
+						if (clsid == ClassID_TunnelLocomotion) {
+							IPiggyback * piggy = Piggyback_Of(unit->Locomotion.get());
 							if (piggy != NULL && piggy->Is_Piggybacking()) {
-								piggy->End_Piggyback(&unit->Locomotion);
+								unit->Locomotion = piggy->End_Piggyback();
 							}
-							ILocomotionPtr walk(CLSID_DriveLocomotion);
-							if (walk != NULL) {
-								walk->Link_To_Object(unit);
-								piggy = IPiggybackPtr(walk);
-								if (piggy != NULL) {
-									piggy->Begin_Piggyback(unit->Locomotion);
-									unit->Locomotion = walk;
-									unit->Locomotion->Force_Track(DriveLocomotionClass::OUT_OF_WEAPON_FACTORY, coord);
-								} else {
-									int damage = unit->Strength;
-									unit->Take_Damage(damage, 0, Rule->C4Warhead, NULL, true);
-								}
+							std::unique_ptr<ILocomotion> walk = Create_Locomotor(ClassID_DriveLocomotion);
+							walk->Link_To_Object(unit);
+							piggy = Piggyback_Of(walk.get());
+							if (piggy != NULL) {
+								piggy->Begin_Piggyback(unit->Locomotion);
+								unit->Locomotion = std::move(walk);
+								unit->Locomotion->Force_Track(DriveLocomotionClass::OUT_OF_WEAPON_FACTORY, coord);
 							} else {
 								int damage = unit->Strength;
 								unit->Take_Damage(damage, 0, Rule->C4Warhead, NULL, true);
 							}
-						} else if (clsid == CLSID_DriveLocomotion && unit->Locomotion != NULL) {
+						} else if (clsid != ClassID_DriveLocomotion) {
+							unit->Assign_Destination(&Map[Get_Cell() + Cell(3, 1)]);
+						} else {
 							Coord cs;
 							cs.X = coord.X;
 							cs.Y = coord.Y;
 							cs.Z = 0;
 							unit->Locomotion->Force_Track(DriveLocomotionClass::OUT_OF_WEAPON_FACTORY, cs);
-						} else {
-							unit->Assign_Destination(&Map[Get_Cell() + Cell(3, 1)]);
 						}
 						unit->Set_Speed(0.5);
 						Status = LEAVE;
@@ -6404,7 +6694,10 @@ int BuildingClass::Do_MISSION_OPEN(void)
 						Door.Reverse();
 					} else {
 						Door.Open_Door(Class->DeployTime);
-						Sound_Effect(Rule->GateDownSound, PositionCoord);
+
+						VocType gate_down_sound = Class->GateDownSound != VOC_NONE ? Class->GateDownSound : Rule->GateDownSound;
+						Sound_Effect(gate_down_sound, PositionCoord);
+
 						Rect redrawrect = Get_Render_Rect();
 						TacticalMap->Register_Dirty_Area(redrawrect);
 					}
@@ -6413,11 +6706,14 @@ int BuildingClass::Do_MISSION_OPEN(void)
 				GateTimer = int(Class->GateCloseDelay * TICKS_PER_MINUTE);
 				return(0);
 
-			case START_CLOSING:
+			case START_CLOSING: {
 				Door.Close_Door(Class->DeployTime);
 				Status = CLOSING;
-				Sound_Effect(Rule->GateUpSound, PositionCoord);
+
+				VocType gate_up_sound = Class->GateUpSound != VOC_NONE ? Class->GateUpSound : Rule->GateUpSound;
+				Sound_Effect(gate_up_sound, PositionCoord);
 				return(0);
+			}
 
 			case OPEN:
 				if (!Is_Blocked_By_Occupier()) {
@@ -6545,9 +6841,6 @@ void BuildingClass::Detach(AbstractClass const * target, bool all)
 	if (AnimToTrack == target) {
 		AnimToTrack = NULL;
 	}
-	if (Factory == target) {
-		Factory = NULL;
-	}
 	if (BuildingLight == target) {
 		BuildingLight = NULL;
 	}
@@ -6587,7 +6880,9 @@ void BuildingClass::Detach(AbstractClass const * target, bool all)
 InfantryTypeClass const * BuildingClass::Crew_Type(void) const
 {
 	if (!IsCaptured && Percent_Chance(25) && Class->ToBuild == RTTI_BUILDINGTYPE) {
-		return(Rule->Engineer);
+		auto side = House->Acted_Side();
+		auto engineer = (side != NULL && side->Engineer != NULL) ? side->Engineer : Rule->Engineer;
+		return(engineer);
 	}
 	return(BASECLASS::Crew_Type());
 }
@@ -6614,10 +6909,11 @@ void BuildingClass::Detach_All(bool all)
 		/*
 		**	If it is producing something, then it must be abandoned.
 		*/
-		if (Factory) {
-			Factory->Abandon();
-			delete (FactoryClass *)Factory;
-			Factory = 0;
+		if (House != NULL) {
+			while (FactoryClass * factory = House->Production.Own_Factory(*this)) {
+				factory->Abandon();
+				delete factory;
+			}
 		}
 
 		/*
@@ -6626,21 +6922,23 @@ void BuildingClass::Detach_All(bool all)
 		**	build that thing; if so, abandon production of it.
 		*/
 		if (House) {
-			FactoryClass * factory = House->Fetch_Factory(Class->ToBuild);
+			for (ProductionQueueType queue : Class->Served_Queues()) {
+				FactoryClass * factory = House->Production.Shared_Factory(queue);
 
-			/*
-			**	If a factory was found, then temporarily disable this building and then
-			**	determine if any object that is being produced can still be produced. If
-			**	not, then the object being produced must be abandoned.
-			*/
-			if (factory) {
-				TechnoClass * object = factory->Get_Object();
-				bool limbo = IsInLimbo;
-				IsInLimbo = true;
-				if (object && !object->TClass->Who_Can_Build_Me(true, false, false, House)) {
-					House->Abandon_Production(Class->ToBuild, -1);
+				/*
+				**	If a factory was found, then temporarily disable this building and then
+				**	determine if any object that is being produced can still be produced. If
+				**	not, then the object being produced must be abandoned.
+				*/
+				if (factory) {
+					TechnoClass * object = factory->Get_Object();
+					bool limbo = IsInLimbo;
+					IsInLimbo = true;
+					if (object && !object->TClass->Who_Can_Build_Me(true, false, false, House)) {
+						House->Abandon_Production(queue, -1);
+					}
+					IsInLimbo = limbo;
 				}
-				IsInLimbo = limbo;
 			}
 		}
 	}
@@ -6889,7 +7187,7 @@ Cell BuildingClass::Check_Point(CheckPointType cp) const
  *=============================================================================================*/
 void BuildingClass::Update_Radar_Spied(void)
 {
-	House->RadarSpied = 0;
+	House->RadarSpied.Clear();
 	for (int index = 0; index < Buildings.Count(); index++) {
 		BuildingClass * obj = Buildings[index];
 		if (obj && !obj->IsInLimbo && obj->House == House) {
@@ -7226,104 +7524,16 @@ Coord BuildingClass::Target_Coord(void) const
  *=============================================================================================*/
 void BuildingClass::Factory_AI(void)
 {
-	/*
-	**	Handle any production tied to this building. Only computer controlled buildings have
-	**	production attached to the building itself. The player uses the sidebar interface for
-	**	all production control.
-	*/
-	if (Factory != NULL && Factory->Has_Completed() && PlacementDelay == 0) {
-		TechnoClass * product = Factory->Get_Object();
-//		FactoryClass * fact = Factory;
-
-		switch (Exit_Object(product)) {
-
-			/*
-			**	If the object could not leave the factory, then either request
-			**	a transport, place the (what must be a) building using another method, or
-			**	abort the production and refund money.
-			*/
-			case 0:
-				Factory->Abandon();
-				delete (FactoryClass *)Factory;
-				Factory = 0;
-				break;
-
-			/*
-			**	Exiting this building is prevented by some temporary blockage. Wait
-			**	a bit before trying again.
-			*/
-			case 1:
-				PlacementDelay = int(Rule->PlacementDelay * TICKS_PER_MINUTE);
-				break;
-
-			/*
-			**	The object was successfully sent from this factory. Inform the house
-			**	tracking logic that the requested object has been produced.
-			*/
-			case 2:
-				House->Just_Built(product);
-//				fact->Completed();
-				Factory->Completed();
-//				delete fact;
-				delete (FactoryClass *)Factory;
-				Factory = 0;
-				break;
-
-			default:
-				break;
+	for (ProductionQueueType queue : Class->Served_Queues()) {
+		if (!House->Is_Human_Player() && House->Production.Is_Shared(queue)) {
+			continue;
 		}
-	}
 
-	/*
-	**	Pick something to create for this factory.
-	*/
-	if (House->IsStarted && Mission != MISSION_CONSTRUCTION && Mission != MISSION_DECONSTRUCTION) {
-
-		/*
-		**	Buildings that produce other objects have special factory logic handled here.
-		*/
-		if (Class->ToBuild != RTTI_NONE) {
-			if (Factory != NULL) {
-
-				/*
-				**	If production has halted, then just abort production and make the
-				**	funds available for something else.
-				*/
-				if (PlacementDelay == 0 && !Factory->Is_Building()) {
-					Factory->Abandon();
-					delete (FactoryClass *)Factory;
-					Factory = 0;
-				}
-
-			} else {
-
-				/*
-				**	Only look to start production if there is at least a small amount of
-				**	money available. In cases where there is no practical money left, then
-				**	production can never complete -- don't bother starting it.
-				*/
-				if (House->IsStarted && House->Available_Money() > 10) {
-					TechnoTypeClass const * techno = House->Suggest_New_Object(Class->ToBuild, false);
-
-					/*
-					**	If a suitable object type was selected for production, then start
-					**	producing it now.
-					*/
-					if (techno != NULL) {
-						Factory = new FactoryClass;
-						if (Factory != NULL) {
-							if (!Factory->Set(*techno, *House, false)) {
-								delete (FactoryClass *)Factory;
-								Factory = 0;
-							} else {
-								House->Production_Begun(Factory->Get_Object());
-								Factory->Start(false);
-							}
-						}
-					}
-				}
-			}
+		// Without AIParallelProduction=yes a computer structure runs one production of its own at a time, as in Red Alert 2.
+		if (!Class->IsAIParallelProduction && House->Production.Own_Factory(*this) != NULL && House->Production.Own_Factory(*this, queue) == NULL) {
+			continue;
 		}
+		House->Factory_AI(this, queue);
 	}
 }
 
@@ -7347,12 +7557,12 @@ void BuildingClass::Factory_AI(void)
 void BuildingClass::Charging_AI(void)
 {
 	if (PrimaryWeapon != NULL && PrimaryWeapon->IsElectric && BState != BSTATE_CONSTRUCTION) {
-		if (TarCom != NULL && House->Power_Fraction() >= 1 && IsOn) {
+		if (TarCom != NULL && IsOn) {
 			if (!IsCharged) {
 				if (IsCharging) {
 					BuildingStage.Graphic_Logic();
 //					if (stagechange) {
-						if (BuildingStage.Fetch_Stage() >= (Anims[BANIM_TURRET] != NULL ? Anims[BANIM_TURRET]->Class->LoopEnd : 12)) {
+						if (BuildingStage.Fetch_Stage() >= (Anims[BANIM_TURRET] != NULL ? Anims[BANIM_TURRET]->Class->Sequence().LoopEnd : 12)) {
 							IsCharged = true;
 							IsCharging = false;
 							Set_Rate(0);
@@ -7420,7 +7630,7 @@ void BuildingClass::Repair_AI(void)
 					Class->ToBuild != RTTI_BUILDINGTYPE &&
 					HealthRatio < Rule->ConditionRed)
 				{
-					Sell_Back(1);
+					Sell_Back();
 				}
 			}
 		}
@@ -7534,7 +7744,7 @@ void BuildingClass::Produce_Cash_AI(void)
 	}
 
 	if (amount > 0) {
-		House->Refund_Money(amount);
+		House->Refund_Money(amount, INCOME_BUILDING_CASH);
 	} else {
 		House->Spend_Money(-amount);
 	}
@@ -7561,7 +7771,7 @@ void BuildingClass::Produce_Cash_Startup(void)
 	}
 
 	IsProduceCashStartupPaid = true;
-	House->Refund_Money(Class->ProduceCashStartup);
+	House->Refund_Money(Class->ProduceCashStartup, INCOME_BUILDING_STARTUP);
 }
 
 
@@ -7692,7 +7902,8 @@ int BuildingClass::How_Many_Survivors(void) const
 {
 	if (IsSurvivorless || !Class->IsCrew) return(0);
 
-	int divisor = Rule->SurvivorDivisor;
+	auto side = House->Acted_Side();
+	int divisor = (side != NULL && side->SurvivorDivisor >= 0) ? side->SurvivorDivisor : Rule->SurvivorDivisor;
 	if (divisor == 0) return(0);
 	if (IsCaptured) divisor *= 2;
 	int count = (Class->Cost_Of(House) * Rule->SurvivorFraction) / divisor;
@@ -7863,12 +8074,12 @@ void BuildingClass::Create_Anim(char const * name, BAnimType anim, bool damaged,
 		Coord coord (Render_Coord() + TacticalMap->Pixel_To_Coord_Absolute(Class->AnimData[anim].Location));
 		AnimClass * animptr = new AnimClass(AnimTypes[animtype], coord, delay, 1, ShapeFlags_Type(SHAPE_CENTER|SHAPE_WIN_REL|SHAPE_ZREAD));
 
-		animptr->ZAdjust = Class->AnimData[anim].ZAdjust;
+		animptr->Draw.ZAdjust = Class->AnimData[anim].ZAdjust;
 		animptr->YSortAdjust = Class->AnimData[anim].YSort;
 		animptr->IsBuildingAnim = true;
 
 		if (IsFogged) {
-			animptr->IsFogged = true;
+			animptr->Draw.IsFogged = true;
 		}
 
 		Set_Anim_Translucency(TranslucencyLevel);
@@ -7877,18 +8088,19 @@ void BuildingClass::Create_Anim(char const * name, BAnimType anim, bool damaged,
 			animptr->Set_Stage(Anims[anim]->Fetch_Stage());
 			AnimClass * oldanim = Anims[anim];
 			Anims[anim] = NULL;
-			delete oldanim;
+			// The old animation may be the one whose damage to this building caused the swap, so it is freed after the logic pass.
+			oldanim->Delete_Me();
 		}
 
 		Anims[anim] = animptr;
 
 		if (animptr->Class->IsShouldUseCellDrawer) {
-			animptr->AlternativeDrawer = ColorSchemes[House->Scheme]->Converter;
-			animptr->AlternativeBrightness = Apparent_Brightness();
+			animptr->Draw.AlternativeDrawer = ColorSchemes[House->Scheme]->Converter;
+			animptr->Draw.AlternativeBrightness = Apparent_Brightness();
 		}
 
 		if (anim == BANIM_TURRET && Class->IsBarrelAnimAVoxel) {
-			animptr->Make_Invisible();
+			animptr->Draw.IsInvisible = true;
 		}
 	}
 }
@@ -7909,7 +8121,7 @@ void BuildingClass::Detach_Anim(AnimClass * anim)
 				Anims[i] = NULL;
 				if (i == BANIM_SPECIAL_ONE && Class->IsCanUnitRepair) {
 					if (In_Radio_Contact() && Mission == MISSION_REPAIR) {
-						Begin_Anim(BANIM_SPECIAL_TWO, false);
+						Begin_Anim(BANIM_SPECIAL_TWO, HealthRatio <= Rule->ConditionYellow);
 					}
 				}
 				break;
@@ -7977,8 +8189,8 @@ void BuildingClass::Set_Anim_Drawer(ConvertClass * drawer, int brightness)
 		AnimClass * anim = Anims[i];
 		if (anim != NULL) {
 			if (anim->Class->IsShouldUseCellDrawer) {
-				anim->AlternativeDrawer = drawer;
-				anim->AlternativeBrightness = brightness;
+				anim->Draw.AlternativeDrawer = drawer;
+				anim->Draw.AlternativeBrightness = brightness;
 			}
 			Set_Anim_Translucency(TranslucencyLevel);
 		}
@@ -8017,7 +8229,7 @@ void BuildingClass::Set_Anim_Translucency(int translucency)
 
 	for (int i = 0; i < BANIM_COUNT; i++) {
 		if (Anims[i] != NULL) {
-			Anims[i]->TranslucencyLevel = trans;
+			Anims[i]->Draw.TranslucencyLevel = trans;
 		}
 	}
 }
@@ -8052,7 +8264,7 @@ void BuildingClass::Turn_On(void)
 		Power_On();
 
 		if (Class->ToBuild != RTTI_NONE) {
-			House->Update_Factories(Class->ToBuild);
+			House->Update_Factories(*Class);
 		}
 
 		if (House->Is_Player_Control()) {
@@ -8083,7 +8295,7 @@ void BuildingClass::Turn_Off(void)
 		}
 
 		if (Class->ToBuild != RTTI_NONE) {
-			House->Update_Factories(Class->ToBuild);
+			House->Update_Factories(*Class);
 		}
 
 		if (Class == Rule->GDIFirestormGenerator) {
@@ -8244,6 +8456,26 @@ bool BuildingClass::Can_Upgrade(BuildingTypeClass const * upgrade, HouseClass co
 
 failed:
 	return(false);
+}
+
+
+/// <summary>
+/// Reports whether a move order may pack this building up into its <c>UndeploysInto=</c>
+/// vehicle. A construction yard needs a human owner and <c>MCVRedeploy</c> in a multiplayer game.
+/// </summary>
+bool BuildingClass::Can_Redeploy(void) const
+{
+	return(!Class->IsConstructionYard || House->Is_Human_Player() && Session.Type != GAME_NORMAL && Session.Options.MCVRedeploy);
+}
+
+
+/// <summary>
+/// Reports whether the power cursor may switch this building on or off: its type sets
+/// <c>TogglePower=yes</c> and uses or needs power, and it is not a deployed vehicle.
+/// </summary>
+bool BuildingClass::Can_Toggle_Power(void) const
+{
+	return(Class->IsCanTogglePower && (Class->Drain > 0 || Class->IsPowered) && Class->IsSelectable && !Considered_Vehicle());
 }
 
 
@@ -8866,9 +9098,8 @@ void BuildingClass::Clear_Occupy_Bit(Coord const & coord)
 /// since the one it is about to be given is the one it was saved with. Post_Load enters it
 /// again once that identity has arrived.
 /// </summary>
-/// <returns>Returns with S_OK if the building was read, or the failure code from the
-/// underlying stream.</returns>
-HRESULT STDMETHODCALLTYPE BuildingClass::Load(IStream *stream)
+/// <returns>bool; Was the record read whole?</returns>
+bool BuildingClass::Load(SaveStreamClass & stream)
 {
 	TargetTracker.Remove_Index(Fetch_ID());
 	return(BASECLASS::Load(stream));
@@ -8884,7 +9115,6 @@ void BuildingClass::Serialize(SaveStreamClass & stream)
 	BASECLASS::Serialize(stream);
 
 	stream.Serialize(Class);
-	stream.Serialize(Factory);
 	stream.Serialize(CountDown);
 	stream.Serialize(BState);
 	stream.Serialize(QueueBState);
@@ -8892,14 +9122,13 @@ void BuildingClass::Serialize(SaveStreamClass & stream)
 	stream.Serialize(WhomToRepay);
 	stream.Serialize(LastStrength);
 	stream.Serialize(AnimToTrack);
-	stream.Serialize(PlacementDelay);
 	stream.Serialize(Anims);
 	stream.Serialize(Upgrades);
 	stream.Serialize(LastSuperWeaponIndex);
 	stream.Serialize(TurretIndex);
 	stream.Serialize(BuildingLight);
 	stream.Serialize(GateTimer);
-	// LightSource -- the lighting is rebuilt from scratch, so Post_Load drops it.
+	stream.Serialize(LightSource);
 	stream.Serialize(LaserFenceFrame);
 	stream.Serialize(FirestormWallFrame);
 	stream.Serialize(BuildingStage);
@@ -8919,7 +9148,6 @@ void BuildingClass::Serialize(SaveStreamClass & stream)
 	stream.Serialize(IsCharged);
 	stream.Serialize(IsCaptured);
 	stream.Serialize(HasOpened);
-	stream.Serialize(UnusedBuildingBool1);
 	stream.Serialize(IsDamagedAnims);
 	stream.Serialize(IsFogged);
 	stream.Serialize(IsRepairing);
@@ -8927,6 +9155,7 @@ void BuildingClass::Serialize(SaveStreamClass & stream)
 	stream.Serialize(IsPoweredOn);
 	stream.Serialize(CloakGeneratorState);
 	stream.Serialize(CurrentCloakRadius);
+	stream.Serialize(CloakFieldCells);
 	stream.Serialize(TranslucencyLevel);
 	stream.Serialize(Brightness);
 	stream.Serialize(UpgradeLevel);
@@ -8934,20 +9163,19 @@ void BuildingClass::Serialize(SaveStreamClass & stream)
 	stream.Serialize(ProduceCashTimer);
 	stream.Serialize(ProduceCashRemaining);
 	stream.Serialize(IsProduceCashStartupPaid);
+	stream.Serialize(PrimaryCategories);
+	stream.Serialize(IsUndeploying);
 }
 
 
 /// <summary>
-/// Enters this building in the target tracker under the identity it was saved with, and
-/// lets go of the light source it was tinting the terrain with.
+/// Enters this building in the target tracker under the identity it was saved with.
 /// </summary>
 void BuildingClass::Post_Load(void)
 {
 	BASECLASS::Post_Load();
 
 	TargetTracker.Add_Index(Fetch_ID(), this);
-
-	LightSource = NULL;
 }
 
 
@@ -8976,6 +9204,7 @@ bool BuildingClass::Ready_To_Commence(void)
 void BuildingClass::Compute_CRC(CRCEngine & crc) const
 {
 	BASECLASS::Compute_CRC(crc);
+	if (Class != NULL) crc(Class->Fetch_ID());
 	crc((int)CountDown);
 	crc(BState);
 	crc(QueueBState);
@@ -8987,17 +9216,26 @@ void BuildingClass::Compute_CRC(CRCEngine & crc) const
 	if (AnimToTrack != NULL) {
 		crc(AnimToTrack->Fetch_ID());
 	}
-	crc((int)PlacementDelay);
+	for (int i = 0; i < BANIM_COUNT; i++) {
+		if (Anims[i] != NULL) crc(Anims[i]->Fetch_ID());
+	}
+	for (int i = 0; i < BUILDING_UPGRADE_MAX; i++) {
+		if (Upgrades[i] != NULL) crc(Upgrades[i]->Fetch_ID());
+	}
+	crc(LastSuperWeaponIndex);
 	crc(TurretIndex);
+	crc(GateTimer.Time_Spent());
+	crc(GateTimer.Progress());
 	crc(LaserFenceFrame);
 	crc(FirestormWallFrame);
+	crc(BuildingStage.Fetch_Stage());
+	crc(BuildingStage.Fetch_Rate());
+	crc(BuildingStage.Fetch_Step());
 	crc(IsOn);
-	crc(IsPoweredOn);
 	crc(IsToRebuild);
 	crc(IsToRepair);
 	crc(IsAllowedToSell);
 	crc(IsReadyToCommence);
-	crc(IsRepairing);
 	crc(IsWrenchVisible);
 	crc(IsGoingToBlow);
 	crc(IsSurvivorless);
@@ -9005,20 +9243,30 @@ void BuildingClass::Compute_CRC(CRCEngine & crc) const
 	crc(IsCharged);
 	crc(IsCaptured);
 	crc(HasOpened);
-	crc(UnusedBuildingBool1);
 	crc(IsDamagedAnims);
-	crc(Brightness);
+	crc(IsRepairing);
+	crc(HasBuildupData);
+	crc(IsPoweredOn);
+	crc((int)CloakGeneratorState);
+	crc(CurrentCloakRadius);
+	crc((int)CloakFieldCells.size());
+	for (std::uint8_t cell : CloakFieldCells) {
+		crc((int)cell);
+	}
+	crc(TranslucencyLevel);
 	crc(UpgradeLevel);
 	crc((int)ProduceCashTimer);
 	crc(ProduceCashRemaining);
 	crc(IsProduceCashStartupPaid);
+	crc(int(PrimaryCategories));
+	crc(IsUndeploying);
 }
 
 
 /// <summary>
 /// Determines how visible this building appears.
-/// A cloaked building is hidden outright unless the observer owns it or is sensing the
-/// cell it stands on, and a building part way through cloaking is drawn progressively
+/// A cloaked building is hidden outright unless the observer owns it or is sensing its
+/// center cell, and a building part way through cloaking is drawn progressively
 /// dimmer. Anything not cloaked falls back to the normal object visibility rules.
 /// </summary>
 /// <param name="raw">Should the answer be given for the specified house rather than for
@@ -9031,7 +9279,7 @@ VisualType BuildingClass::Visual_Character(bool raw, HouseClass const * house) c
 		if (TranslucencyLevel > 10) {
 			if (raw) {
 				if (house != NULL) {
-					if (Map[PositionCoord.As_Cell()].Is_Sensed(house->HeapID)) {
+					if (Map[Center_Coord()].Is_Sensed(house)) {
 						return(VISUAL_SHADOWY);
 					}
 				}
@@ -9057,7 +9305,7 @@ VisualType BuildingClass::Visual_Character(bool raw, HouseClass const * house) c
 /// <summary>
 /// Brings a house's buildings into line with its power supply.
 /// Call this routine whenever the power balance of a house changes. Buildings that need
-/// power have their animations, laser fences and cloak generators started or stopped to
+/// power have their animations, laser fences, sensors and cloak generators started or stopped to
 /// suit, so that a browning out base visibly goes dark.
 /// </summary>
 /// <param name="house">The house whose buildings are to be adjusted.</param>
@@ -9068,6 +9316,7 @@ void Adjust_House_Power(HouseClass * house)
 	for (int i = 0; i < Buildings.Count(); i++) {
 		BuildingClass * bptr = Buildings[i];
 		if (bptr->House == house && bptr->IsActive && !bptr->IsInLimbo) {
+			bptr->Update_Sensor_Array();
 			if (bptr->Class->IsLaserFencePost) {
 				bptr->Toggle_Laser_Fence_Post(false);
 			}
@@ -9122,7 +9371,7 @@ void Adjust_House_Power(HouseClass * house)
 void BuildingClass::Enable_Cloak_Generator(void)
 {
 	if (Class->IsCloakGenerator) {
-		CloakGeneratorState = 1;
+		CloakGeneratorState = CLOAK_GROWING;
 		if (CurrentCloakRadius == Class->CloakRadiusInCells) {
 			CurrentCloakRadius = 0;
 		}
@@ -9139,7 +9388,7 @@ void BuildingClass::Enable_Cloak_Generator(void)
 void BuildingClass::Disable_Cloak_Generator(void)
 {
 	if (Class->IsCloakGenerator) {
-		CloakGeneratorState = -1;
+		CloakGeneratorState = CLOAK_COLLAPSING;
 		if (CurrentCloakRadius == 0) {
 			CurrentCloakRadius = Class->CloakRadiusInCells;
 		}
@@ -9149,21 +9398,17 @@ void BuildingClass::Disable_Cloak_Generator(void)
 
 
 /// <summary>
-/// Asks everything standing in the cell to reconsider cloaking.
-/// Use this routine after the cloak coverage of a cell has changed. Only the mobile
-/// occupants are given the chance; buildings look after their own cloaking.
+/// Marks a cell of the cloaking grid as covered by this generator's field, or not, and counts
+/// the change on the cell. A cell already in that state is left alone.
 /// </summary>
-/// <param name="cellptr">Pointer to the cell whose occupants are to be prompted.</param>
-void Cloak_Cell_Occupiers(CellClass * cellptr)
+/// <returns>bool; Did the house's cloak on the cell switch on or off?</returns>
+bool BuildingClass::Cover_Cloak_Cell(int index, CellClass * cellptr, bool cover)
 {
-	ObjectClass * occupier = cellptr->Cell_Occupier();
-	while (occupier != NULL) {
-		RTTIType rtti = occupier->RTTI;
-		if (rtti == RTTI_UNIT || rtti == RTTI_INFANTRY || rtti == RTTI_AIRCRAFT) {
-			((FootClass *)occupier)->Try_To_Cloak();
-		}
-		occupier = occupier->Next;
+	if ((CloakFieldCells[index] != 0) == cover) {
+		return(false);
 	}
+	CloakFieldCells[index] = cover ? 1 : 0;
+	return(cover ? cellptr->Add_Cloak(House) : cellptr->Remove_Cloak(House));
 }
 
 
@@ -9231,14 +9476,15 @@ void BuildingClass::Cloaking_AI(bool fast)
 		BSurface * cloaking_surface = CloakingSurface;
 		int width = cloaking_surface->Get_Width();
 		int width_half = width / 2;
+		CloakFieldCells.resize(width * width);
 
 		if (CloakGeneratorState > 0) {
 			if (CurrentCloakRadius == Class->CloakRadiusInCells) {
-				CloakGeneratorState = 0;
+				CloakGeneratorState = CLOAK_SETTLED;
 				for (int i = 0; i < Buildings.Count(); i++) {
 					BuildingClass * building = Buildings[i];
-					if (building->IsActive && building->Class->IsSensorArray && building->Is_Powered_On()) {
-						building->Enable_Sensor_Array();
+					if (building->IsActive && building->Class->IsSensorArray && building->IsSensing) {
+						building->Refresh_Sensors();
 					}
 				}
 			} else {
@@ -9253,13 +9499,13 @@ void BuildingClass::Cloaking_AI(bool fast)
 						if (*data++ != 0) {
 							Cell current = origin + Cell(x, y);
 							CellClass * cellptr = &Map[current];
-							if (!cellptr->Is_Cloaked(houseid)) {
-								cellptr->Cloaked_By(houseid);
-								Cloak_Cell_Occupiers(cellptr);
+							if (Cover_Cloak_Cell(y * width + x, cellptr, true)) {
+								cellptr->Cloak_Occupiers();
 								BuildingClass * building = cellptr->Cell_Building();
 								if (building != NULL && building->House->HeapID == houseid) {
 									if (building->Center_Coord().As_Cell() == current) {
 										CurrentCloakRadius--;
+										cloaking_surface->Unlock();
 										return;
 									}
 								}
@@ -9267,10 +9513,11 @@ void BuildingClass::Cloaking_AI(bool fast)
 						}
 					}
 				}
+				cloaking_surface->Unlock();
 			}
 		}
 		else if (CurrentCloakRadius == 0) {
-			CloakGeneratorState = 0;
+			CloakGeneratorState = CLOAK_SETTLED;
 		}
 		else {
 			CurrentCloakRadius--;
@@ -9287,13 +9534,13 @@ void BuildingClass::Cloaking_AI(bool fast)
 					if (*data++ == 0) {
 						Cell current = origin + Cell(x, y);
 						CellClass * cellptr = &Map[current];
-						if (cellptr->Is_Cloaked(houseid)) {
-							cellptr->Uncloaked_By(houseid);
-							Cloak_Cell_Occupiers(cellptr);
+						if (Cover_Cloak_Cell(y * width + x, cellptr, false)) {
+							cellptr->Cloak_Occupiers();
 							BuildingClass * building = cellptr->Cell_Building();
 							if (building != NULL && building->House->HeapID == houseid) {
 								if (building->Center_Coord().As_Cell() == current && !fast) {
 									CurrentCloakRadius++;
+									cloaking_surface->Unlock();
 									return;
 								}
 							}
@@ -9301,24 +9548,7 @@ void BuildingClass::Cloaking_AI(bool fast)
 					}
 				}
 			}
-
-			if (CurrentCloakRadius == 0) {
-				for (int i = 0; i < Buildings.Count(); i++) {
-					BuildingClass * building = Buildings[i];
-					if (building->IsActive && building != this && building->Class->IsCloakGenerator && building->Is_Powered_On()) {
-						if (building->CloakGeneratorState == 0) {
-							Cell diff = center - building->Center_Coord().As_Cell();
-							int maxdist = (Class->CloakRadiusInCells + 2);
-							if (diff.X*diff.X + diff.Y*diff.Y < 4 * (maxdist * maxdist)) {
-								building->Enable_Cloak_Generator();
-								if (building->CurrentCloakRadius != 0) {
-									building->CurrentCloakRadius--;
-								}
-							}
-						}
-					}
-				}
-			}
+			cloaking_surface->Unlock();
 		}
 	}
 }
@@ -9353,76 +9583,34 @@ bool BuildingClass::Is_Powered_On(void) const
 }
 
 
-/// <summary>
-/// Switches this sensor array off.
-/// The sensed flag is lifted from every cell within the array's radius, so that cloaked
-/// objects standing there are hidden again. The house's other sensor arrays are then
-/// re-enabled, since their coverage may well have overlapped the area just given up.
-/// </summary>
-void BuildingClass::Disable_Sensor_Array(void)
+void BuildingClass::Update_Sensor_Array(void)
 {
-	int radius = Class->CloakRadiusInCells;
-	int dist = radius * radius;
-	HousesType houseid = House->HeapID;
-	Cell origin = Center_Coord().As_Cell();
-	for (int y = -radius; y < radius; y++) {
-		for (int x = -radius; x < radius; x++) {
-			Cell newcell = Cell(origin.X + x, origin.Y + y);
-			if (x * x + y * y < dist) {
-				CellClass * cellptr = &Map[newcell];
-				if (cellptr->Is_Sensed(houseid)) {
-					cellptr->Unsensed_By(houseid);
-					Cloak_Cell_Occupiers(cellptr);
-					BuildingClass * building = cellptr->Cell_Building();
-					if (building != NULL && building->House != PlayerPtr) {
-						if (building->Visual_Character() != VISUAL_NORMAL) {
-							building->IsToDisplay = true;
-						}
-					}
-				}
-			}
-		}
-	}
+	if (!HasOpened || (!Class->IsSensorArray && Class->SensorsSight <= 0)) return;
 
-	for (int i = 0; i < Buildings.Count(); i++) {
-		BuildingClass * building = Buildings[i];
-		if (building->IsActive && building != +this && building->Class->IsSensorArray && building->Is_Powered_On()) {
-			building->Enable_Sensor_Array();
+	if (IsPoweredOn && Is_Powered_On()) {
+		if (!IsSensing) {
+			Enable_Sensors();
 		}
+	} else {
+		Disable_Sensors();
 	}
 }
 
 
-/// <summary>
-/// Switches this sensor array on.
-/// Every cell within the array's radius is marked as sensed by the owning house, which
-/// reveals cloaked objects standing there and forces any cloaked unit in the area to
-/// reconsider whether it can stay hidden. A powered down array does nothing.
-/// </summary>
-void BuildingClass::Enable_Sensor_Array(void)
+int BuildingClass::Sensor_Radius(void) const
 {
-	if (Is_Powered_On()) {
-		int radius = Class->CloakRadiusInCells;
-		int dist = radius * radius;
-		HousesType houseid = House->HeapID;
-		Cell origin = Center_Coord().As_Cell();
-		for (int y = -radius; y < radius; y++) {
-			for (int x = -radius; x < radius; x++) {
-				Cell newcell = Cell(origin.X + x, origin.Y + y);
-				if (x * x + y * y < dist) {
-					CellClass * cellptr = &Map[newcell];
-					cellptr->Sensed_By(houseid);
-					Cloak_Cell_Occupiers(cellptr);
-					BuildingClass * building = cellptr->Cell_Building();
-					if (building != NULL && building->House != PlayerPtr) {
-						if (building->Visual_Character() != VISUAL_NORMAL) {
-							building->IsToDisplay = true;
-						}
-					}
-				}
-			}
-		}
-	}
+	int const radius = BASECLASS::Sensor_Radius();
+	if (radius > 0) return(radius);
+	return(Class->IsSensorArray ? Class->CloakRadiusInCells : 0);
+}
+
+
+// A structure's sensors follow its power as well as its owner.
+void BuildingClass::Set_Owner(HouseClass * newowner)
+{
+	if (IsSensing && House != newowner) Disable_Sensors();
+	BASECLASS::Set_Owner(newowner);
+	if (newowner != nullptr) Update_Sensor_Array();
 }
 
 
@@ -9485,7 +9673,7 @@ void BuildingClass::Update_FS_Wall_State(void)
 		}
 	} else {
 		Anims[BANIM_SPECIAL_ONE] = new AnimClass(Rule->FirestormActiveAnim, PositionCoord - Coord(CELL_LEPTON_W / 2, CELL_LEPTON_H / 2, 0), 1, 0, ShapeFlags_Type(SHAPE_WIN_REL|SHAPE_CENTER), -10);
-		Anims[BANIM_SPECIAL_ONE]->IsFogged = IsFogged;
+		Anims[BANIM_SPECIAL_ONE]->Draw.IsFogged = IsFogged;
 	}
 
 	if (active) {
@@ -9601,16 +9789,31 @@ void BuildingClass::Assign_Destination(AbstractClass * target, bool immediate)
 
 /// <summary>
 /// Can this building be given a movement order even though it cannot move?
-/// A factory accepts a move order as a rally point for whatever it produces, so the cursor
-/// logic must offer the move action for it in spite of the building being rooted in place.
+/// A factory or a building providing a service to a unit accepts a move order
+/// as a rally point for whatever it produces, so the cursor logic must offer
+/// the move action for it in spite of the building being rooted in place.
 /// </summary>
 /// <returns>bool; Does a movement order to this building mean a rally point?</returns>
 bool BuildingClass::Is_Move_Override(void) const
 {
-	if (Class->ToBuild != RTTI_UNITTYPE && Class->ToBuild != RTTI_INFANTRYTYPE && Class->ToBuild != RTTI_AIRCRAFTTYPE) {
-		return(false);
+	RTTIType tobuild = Class->ToBuild;
+	if (tobuild == RTTI_UNITTYPE || tobuild == RTTI_INFANTRYTYPE || tobuild == RTTI_AIRCRAFTTYPE) {
+		return true;
 	}
-	return(true);
+
+	if (Class->IsCanUnitRepair) {
+		return true;
+	}
+
+	if (Class->IsHospital) {
+		return true;
+	}
+
+	if (Class->IsArmory) {
+		return true;
+	}
+
+	return false;
 }
 
 
@@ -9656,12 +9859,11 @@ void BuildingClass::Reserve_Base_Area(bool skip_inner_cells)
 	int width = 2 * spacing + Class->Width();
 	int height = 2 * spacing + Class->Height();
 
-	unsigned owner = 1 << House->HeapID;
 	Cell top_left = PositionCoord.As_Cell() - Cell(spacing, spacing);
 
 	for (int x = top_left.X; x < top_left.X + width; x++) {
 		for (int y = top_left.Y; y < top_left.Y + height; y++) {
-			Map[Cell(x, y)].OccupiedBy |= owner;
+			Map[Cell(x, y)].OccupiedBy.Set(House);
 		}
 	}
 
@@ -9693,7 +9895,7 @@ void BuildingClass::Reserve_Base_Area(bool skip_inner_cells)
 		for (int x = top_left.X - 1; x < top_left.X + width + 2; x++) {
 			for (int y = top_left.Y - 1; y < top_left.Y + height + 2; y++) {
 				Cell cell = Cell(x, y);
-				int mask = Map[cell].Occupation_Mask(House->HeapID);
+				int mask = Map[cell].Occupation_Mask(House);
 				if (mask == (1 << FACING_COUNT) - 1) {
 					House->Base.InnerCells.Delete(cell);
 				} else if (mask > 0) {
@@ -9719,14 +9921,13 @@ void BuildingClass::Release_Base_Area(void)
 	int width = 2 * spacing + Class->Width();
 	int height = 2 * spacing + Class->Height();
 
-	unsigned owner = 1 << House->HeapID;
 	Cell top_left = PositionCoord.As_Cell() - Cell(spacing, spacing);
 
 	int x, y;
 
 	for (x = top_left.X; x < top_left.X + width; x++) {
 		for (y = top_left.Y; y < top_left.Y + height; y++) {
-			Map[Cell(x, y)].OccupiedBy &= ~owner;
+			Map[Cell(x, y)].OccupiedBy.Clear(House);
 		}
 	}
 
@@ -9742,7 +9943,7 @@ void BuildingClass::Release_Base_Area(void)
 	for (x = top_left.X - 1; x < top_left.X + width + 2; x++) {
 		for (y = top_left.Y - 1; y < top_left.Y + height + 2; y++) {
 			Cell cell = Cell(x, y);
-			int mask = Map[cell].Occupation_Mask(House->HeapID);
+			int mask = Map[cell].Occupation_Mask(House);
 			if (mask == (1 << FACING_COUNT) - 1) {
 				House->Base.InnerCells.Delete(cell);
 			} else if (mask > 0) {
@@ -9751,7 +9952,7 @@ void BuildingClass::Release_Base_Area(void)
 				}
 			} else {
 				House->Base.InnerCells.Delete(cell);
-				Map[cell].OccupiedBy &= ~owner;
+				Map[cell].OccupiedBy.Clear(House);
 			}
 		}
 	}
@@ -9941,7 +10142,7 @@ void BuildingClass::Draw_Radial_Indicator(void) const
 
 								/// Intersect the spoke with the ellipse, then put the signs
 								/// back on according to which quadrant the angle lands in.
-								double slope = std::tan(angle);
+								double slope = DetMath::tan(angle);
 								double radius_y_sq = radius_y * radius_y;
 								double radius_x_sq = radius_x * radius_x;
 								double xdist = std::sqrt(1.0 / (slope * slope / radius_y_sq + 1.0 / radius_x_sq));
@@ -10015,7 +10216,7 @@ bool BuildingClass::Is_Radar_Visible(DetectedType & detected) const
 			return(true);
 		}
 		if (House->Is_Player_Control()) {
-			return(IsDiscoveredByPlayer ? true : false);
+			return(DiscoveredBy[PlayerPtr]);
 		}
 
 		int height = Class->Height() * CELL_LEPTON_H - CELL_LEPTON;
@@ -10045,7 +10246,7 @@ bool BuildingClass::Is_Radar_Visible(DetectedType & detected) const
 /// <param name="house">The house that has gained the intelligence.</param>
 void BuildingClass::Spied_By(HouseClass * house)
 {
-	SpiedBy |= 1 << house->Class->House;
+	SpiedBy.Set(house);
 	if (Class->IsRadar) {
 		House->Update_Spied_Radar(house);
 	}
@@ -10066,14 +10267,14 @@ void BuildingClass::Sell_All_Upgrades(void)
 	char level = UpgradeLevel;
 	while (level > 0) {
 		int cost = Upgrades[level - 1]->Cost_Of(House);
-		House->Refund_Money(cost);
+		House->Refund_Money(cost, INCOME_SOLD_UPGRADE);
 		Remove_Upgrade();
 		House->RecalcPower = true;
 		House->RecalcRadar = true;
 		Adjust_House_Power(House);
 		level = UpgradeLevel;
 	}
-	Sell_Back(true);
+	Sell_Back();
 }
 
 
@@ -10149,6 +10350,28 @@ SuperWeaponType BuildingClass::Fetch_Super_Weapon2(void) const
 		}
 	}
 	return(Class->SuperWeapon2);
+}
+
+
+/// <summary>
+/// Determines whether this building grants the super weapon, through its own type or
+/// through an upgrade plugged into it.
+/// </summary>
+/// <remarks>An upgrade grants its super weapon without the auxiliary building check that
+/// the building's own type is held to.</remarks>
+bool BuildingClass::Grants_Super_Weapon(SuperWeaponType super) const
+{
+	if (Fetch_Super_Weapon() == super || Fetch_Super_Weapon2() == super) {
+		return(true);
+	}
+
+	for (int index = 0; index < BUILDING_UPGRADE_MAX; index++) {
+		BuildingTypeClass const * upgrade = Upgrades[index];
+		if (upgrade != NULL && (upgrade->SuperWeapon == super || upgrade->SuperWeapon2 == super)) {
+			return(true);
+		}
+	}
+	return(false);
 }
 
 
@@ -10369,18 +10592,9 @@ void BuildingClass::Discharge_Turret(void)
 }
 
 
-/// <summary>
-/// Fetches the persistent class identifier for this building.
-/// This routine is part of the persistence support. The save code writes this identifier
-/// ahead of the object so that the loader knows what kind of object to create.
-/// </summary>
-/// <param name="retval">Pointer to the identifier to fill in.</param>
-/// <returns>Returns with S_OK, or E_POINTER if no destination was supplied.</returns>
-HRESULT STDMETHODCALLTYPE BuildingClass::GetClassID(CLSID * retval)
+ClassID BuildingClass::Class_ID(void) const
 {
-	if (retval == NULL) return(E_POINTER);
-	*retval = CLSID_BuildingClass;
-	return(S_OK);
+	return(ClassID_BuildingClass);
 }
 
 
@@ -10424,4 +10638,91 @@ ObjectTypeClass const * BuildingClass::Class_Of(void) const
 Coord BuildingClass::Render_Coord(void) const
 {
 	return(PositionCoord - Coord(CELL_LEPTON/2,CELL_LEPTON/2,0));
+}
+
+
+/// <summary>
+/// Releases the object this structure serviced and orders it away: to the place a computer house
+/// remembers it came from, to the structure's rally point, or to an exit cell when the rally point
+/// lies in another zone or is shrouded for it. When no destination is available, the object stays.
+/// </summary>
+void BuildingClass::Exit_Object_After_Repairs_Done()
+{
+	FootClass * foot = dynamic_cast<FootClass *>(Contact_With_Whom());
+
+	if (foot == nullptr) {
+		return;
+	}
+
+	if (!IonStormClass::Is_Ion_Storm_Active() || !foot->Locomotion->Is_Ion_Sensitive()) {
+		foot->Locomotion->Power_On();
+	}
+
+	if (foot->ArchiveTarget != NULL && !foot->House->Is_Human_Player()) {
+		foot->Assign_Mission(MISSION_MOVE);
+		foot->Assign_Destination(foot->ArchiveTarget);
+		foot->ArchiveTarget = NULL;
+		foot->NearbyObject = NULL;
+		Transmit_Message(RADIO_OVER_OUT);
+	} else {
+		Cell target_cell = CELL_NONE;
+
+		auto rally_point = Rally_Point_For(foot);
+		if (rally_point != NULL) {
+			Cell rally_point_cell = rally_point->Center_Coord().As_Cell();
+
+			if (foot->RTTI == RTTI_AIRCRAFT || foot->Is_In_Same_Zone(rally_point_cell)) {
+				target_cell = rally_point_cell;
+			}
+		}
+
+		if (target_cell == CELL_NONE) {
+			target_cell = Find_Exit_Cell(Contact_With_Whom());
+		}
+
+		if (target_cell != CELL_NONE) {
+			foot->Assign_Mission(MISSION_MOVE);
+			foot->Assign_Destination(&Map[target_cell]);
+			foot->ArchiveTarget = NULL;
+			Transmit_Message(RADIO_OVER_OUT);
+			foot->NearbyObject = NULL;
+		}
+	}
+}
+
+
+/// <summary>
+/// Begins undeployment if the building is eligible, has buildup artwork and has no armed charge.
+/// </summary>
+void BuildingClass::Undeploy()
+{
+	if (!Can_Be_Undeployed()) return;
+	if (!HasBuildupData) return;
+	if (Mission == MISSION_DECONSTRUCTION) return;
+	if (IsGoingToBlow) return;
+
+	IsUndeploying = true;
+	Assign_Mission(MISSION_DECONSTRUCTION);
+	Commence();
+}
+
+
+bool BuildingClass::Should_Enable_AI_Repair(void) const
+{
+	if (House->Is_Human_Player()) {
+		return(false);
+	}
+
+	if (Session.Type != GAME_NORMAL) {
+		return(!House->Class->IsMultiplayPassive);
+	}
+
+	// Forced placement by Create Building At also sets ScenarioInit.
+	return(!ScenarioInit && Rule->IsAIRepairBaseNodes);
+}
+
+
+bool BuildingClass::Can_Deploy_Now(void) const
+{
+	return(false);
 }

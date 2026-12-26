@@ -52,9 +52,9 @@ class FactoryClass : public AbstractClass, private StageClass
 
 	public:
 		FactoryClass(void);
-		~FactoryClass(void);
+		~FactoryClass(void) override;
 
-		virtual HRESULT STDMETHODCALLTYPE GetClassID(CLSID * retval) override;
+		virtual ClassID Class_ID(void) const override;
 
 		virtual void Serialize(SaveStreamClass & stream) override;
 
@@ -76,7 +76,7 @@ class FactoryClass : public AbstractClass, private StageClass
 		int Completion(void);
 		TechnoClass * Get_Object(void) const;
 		int Get_Special_Item(void) const;
-		void AI(void);
+		void AI(void) override;
 		void Set(TechnoClass & object);
 		HouseClass * Get_House(void) {return(House);};
 		char const * Name(void) {return("Factory");}

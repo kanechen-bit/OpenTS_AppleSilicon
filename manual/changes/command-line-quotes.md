@@ -6,7 +6,4 @@ targets: []
 credit: [ZivDero, tomsons26]
 ---
 
-A launch option written with double quotes around it, or around part of it, is now matched
-as though the quotes were not there. Arguments were compared exactly as the shell handed
-them over, so quoting one — which a path containing a space obliges — stopped it being
-recognized.
+Launch options now accept double quotes around the whole option or part of it. Previously quoted options could go unrecognized, including paths with spaces.

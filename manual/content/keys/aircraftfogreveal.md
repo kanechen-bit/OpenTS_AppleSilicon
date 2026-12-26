@@ -1,12 +1,16 @@
 ---
 key: AircraftFogReveal
 summary: Radius in cells that an airborne aircraft with no sight of its own clears of fog.
-see_also: ["system:map-visibility", Sight]
+see_also: ["system:map-visibility", Sight, VeteranSight, EliteSight]
 when_omitted:
   kind: value
   value: "6"
 ---
 
-The value is reached only by an aircraft whose type sets [`Sight=0`](/keys/sight/), only while that aircraft is off the ground, and only while the game options switched fog of war on. Every other aircraft uses its own sight range and never consults this setting.
+Only an airborne aircraft with no sight range uses this radius, and only while [fog of war](/keys/fogofwar/) is on; without fog, such an aircraft reveals nothing while airborne. Other aircraft reveal terrain with their sight range, and a landed aircraft sees 1 cell.
 
-The pass it drives is not an ordinary reveal. It lifts fog from cells that are already out from under the shroud and leaves shrouded cells alone, so an aircraft of this kind clears the way ahead of it without ever uncovering new map. The height test that blocks a reveal behind high ground is applied only while the aircraft is below half the `[General]` [`FlightLevel`](/keys/flightlevel/) — the rules-wide figure, not the type's own key of that name; above that it clears every cell in the radius.
+A positive [`VeteranSight`](/keys/veteransight/#scope-aircrafttype) or [`EliteSight`](/keys/elitesight/) for the aircraft's rank gives it a range even when its type sets [`Sight=0`](/keys/sight/), so it stops using this radius.
+
+Within the radius, the aircraft lifts fog only from cells that are already out from under the shroud. It never uncovers shrouded cells, so it clears the view along its path without mapping new ground.
+
+High ground can block cells from this reveal while [`RevealByHeight=yes`](/keys/revealbyheight/) and the aircraft flies below half the `[General]` [`FlightLevel`](/keys/flightlevel/#scope-global-rules). At or above that height, high ground blocks nothing, and the aircraft lifts fog from every cell in the radius that is already out from under the shroud. The `FlightLevel` set on the aircraft type does not move this threshold.

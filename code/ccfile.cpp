@@ -49,6 +49,7 @@
 #include "mixfile.h"
 
 #include <cassert>
+#include <cstring>
 #include <new>
 
 /***********************************************************************************************
@@ -187,8 +188,6 @@ int CCFileClass::Read(void * buffer, int size)
 	}
 
 	int s = BASECLASS::Read(buffer, size);
-	if (size >= 60) OPENTS_IF_IO_TRACE fprintf(stderr, "[PORTREAD] CCFileClass::Read(%d) resident=%d opened=%d -> %d\n",
-		size, (int)Is_Resident(), (int)opened, s);
 
 	/*
 	**	If the file was opened by this routine, then close it at this time.
@@ -377,6 +376,19 @@ void CCFileClass::Close(void)
 	new(&Data) ::Buffer;
 	Position = 0;				// Starts at beginning offset.
 	BASECLASS::Close();
+}
+
+
+/// <summary>
+/// Returns true for a file inside a resident mixfile image, which cannot be written, and
+/// otherwise flushes as the base class does.
+/// </summary>
+bool CCFileClass::Flush(void)
+{
+	if (Is_Resident()) {
+		return(true);
+	}
+	return(BASECLASS::Flush());
 }
 
 

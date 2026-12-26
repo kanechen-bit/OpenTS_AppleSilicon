@@ -12,6 +12,19 @@ when_omitted:
 TeslaCharge=TESLCHG ; a sound ID registered in SOUND.INI
 ```
 
-The sound is played from the structure's own position on the pass that starts the charge, and one charge covers one shot. The structure must carry a primary weapon marked [`Charges=yes`](/keys/charges/), have finished its build-up, be switched on with a target, and belong to a house at full power; it must also be past its reload delay and hold a legal firing solution on that target with one of its two weapons. Nothing about the sound is tied to the player: an enemy structure charging within earshot is heard.
+The sound plays at a structure's position each time the structure starts charging. A structure starts a charge when all of the following hold:
 
-Losing power, being switched off or losing the target discharges the turret in silence, and a structure that is already charged does not sound again until it has fired and started over.
+- its primary weapon sets [`Charges=yes`](/keys/charges/);
+- it is not building itself up or being sold;
+- it has a target;
+- its house has full power;
+- it is switched on;
+- it is not already charging or charged;
+- it has finished reloading;
+- one of its two weapons could fire at the target once turned toward it, which includes having the target in range.
+
+A structure whose [`Ammo`](/keys/ammo/) has run out still starts a charge and plays the sound when the rest holds.
+
+Every charging structure plays the sound, whoever owns it. Its volume depends on its distance from the view, like any sound placed on the map.
+
+A structure that is switched off or loses its target drops its charge without a sound. The next charge plays the sound again. [`Charges`](/keys/charges/) covers when firing spends the charge.

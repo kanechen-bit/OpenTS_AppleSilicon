@@ -34,6 +34,8 @@
 
 #include "foot.h"
 
+#include <cstdint>
+
 class Surface;
 
 /****************************************************************************
@@ -71,6 +73,12 @@ class UnitClass : public FootClass
 		 * the whole line along its path and halt it as one piece. If NULL, nothing follows.
 		 */
 		UnitClass * FollowingMe;
+
+		/*
+		 * The docking building this loaded harvester is waiting for, so others can count the
+		 * loads queued there. It is not a reservation.
+		 */
+		BuildingClass * QueuedDock;
 
 		/*
 		**	This records the house flag that this object is currently carrying.
@@ -125,17 +133,14 @@ class UnitClass : public FootClass
 		 */
 		int DeathCounter;
 
-		/// Unused
-		int Unused1;
-
 		/*---------------------------------------------------------------------
 		**	Constructors, Destructors, and overloaded operators.
 		*/
 		UnitClass(UnitTypeClass const * type = NULL, HouseClass * house = NULL);
 		virtual ~UnitClass(void) override;
 
-		virtual HRESULT STDMETHODCALLTYPE GetClassID(CLSID * retval) override;
-		virtual HRESULT STDMETHODCALLTYPE Load(IStream * stream) override;
+		virtual ClassID Class_ID(void) const override;
+		virtual bool Load(SaveStreamClass & stream) override;
 		virtual void Serialize(SaveStreamClass & stream) override;
 		virtual void Post_Load(void) override;
 
@@ -176,6 +181,7 @@ class UnitClass : public FootClass
 		virtual int Get_Max_Speed(void) const override;
 		bool Is_Route_Broken(Cell const & from, Cell const & to) const;
 		AbstractClass * Plan_Route(AbstractClass const & object) const;
+		virtual bool Can_Deploy_Now(void) const override;
 
 		/*
 		**	Object entry and exit from the game system.
@@ -238,6 +244,9 @@ class UnitClass : public FootClass
 		void Tunnel_AI(void);
 		void Visceroid_AI(void);
 		void Jellyfish_AI(void);
+		void Start_Sinking(bool destroyed);
+		virtual bool Can_Sense(void) const override;
+		void Change_Type(UnitTypeClass * type);
 
 		/*
 		**	Scenario and debug support.
@@ -263,6 +272,9 @@ class UnitClass : public FootClass
 		static void Write_INI(CCINIClass & ini);
 
 	private:
+
+		MissionType Idle_Guard_Mission(void) const;
+		int Queue_Wait_Distance(BuildingClass * dock) const;
 
 		/*
 		 * This is the list of animation stages to use when a visceroid attacks, indexed by

@@ -39,7 +39,6 @@
  *   WeaponTypeClass::Allowed_Threats -- Determine what threats this weapon can address.       *
  * - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
 
-#define INCLUDE_COM
 #include "always.h"
 
 #include "weapon.h"
@@ -55,7 +54,6 @@
 #include "psystype.h"
 #include "rules.h"
 #include "savestream.h"
-#include "session.h"
 #include "sun.h"
 #include "swizzle.h"
 #include "tracker.h"
@@ -111,7 +109,11 @@ WeaponTypeClass::WeaponTypeClass(char const * ininame) :
 	IsSonic(false),
 	IsTurboBoosted(false),
 	Sound(),
-	Anim()
+	Anim(),
+	IsSuicide(false),
+	IsDeleteOnSuicide(false),
+	IsNeverUse(false),
+	IsDecloakToFire(true)
 {
 	for (int i = 0; i < ARRAY_SIZE(BurstDelay); i++) {
 		BurstDelay[i] = -1;
@@ -208,6 +210,10 @@ bool WeaponTypeClass::Read_INI(CCINIClass const & ini)
 
 		IsBright = ini.Get_Bool(IniName, "Bright", IsBright);
 		IsIonSensitive = ini.Get_Bool(IniName, "IonSensitive", IsIonSensitive);
+		IsSuicide = ini.Get_Bool(IniName, "Suicide", IsSuicide);
+		IsDeleteOnSuicide = ini.Get_Bool(IniName, "DeleteOnSuicide", IsDeleteOnSuicide);
+		IsNeverUse = ini.Get_Bool(IniName, "NeverUse", IsNeverUse);
+		IsDecloakToFire = ini.Get_Bool(IniName, "DecloakToFire", IsDecloakToFire);
 
 		char buffer[20];
 		buffer[0] = '\0';
@@ -220,12 +226,6 @@ bool WeaponTypeClass::Read_INI(CCINIClass const & ini)
 		WarheadPtr = TGet_Class(ini, IniName, "Warhead", WarheadPtr);
 		Bullet = TGet_Class(ini, IniName, "Projectile", Bullet);
 
-		if (Session.Type != GAME_NORMAL) {
-			if (strcmp(IniName, "155mm") == 0) {
-				ROF = 150;
-				Attack = 115;
-			}
-		}
 		return(true);
 	}
 	return(false);
@@ -252,36 +252,6 @@ void WeaponTypeClass::Init_Max_Speed(void)
 
 
 /***********************************************************************************************
- * Armor_From_Name -- Convert ASCII name into armor type number.                               *
- *                                                                                             *
- *    This will find the armor type that matches the ASCII name specified and then will return *
- *    the armor ID number of it.                                                               *
- *                                                                                             *
- * INPUT:   name  -- Pointer to the ASCII name of the armor to find.                           *
- *                                                                                             *
- * OUTPUT:  Returns with the armor ID number of the armor that matches the name specified. If  *
- *          no match could be found, then ARMOR_NONE is returned.                              *
- *                                                                                             *
- * WARNINGS:   none                                                                            *
- *                                                                                             *
- * HISTORY:                                                                                    *
- *   07/17/1996 JLB : Created.                                                                 *
- *=============================================================================================*/
-ArmorType Armor_From_Name(char const * name)
-{
-	if (!name) return(ARMOR_NONE);
-
-	for (ArmorType index = ARMOR_FIRST; index < ARMOR_COUNT; index++) {
-		if (stricmp(ArmorName[index], name) == 0) {
-			return(index);
-		}
-	}
-
-	return(ARMOR_NONE);
-}
-
-
-/***********************************************************************************************
  * WeaponTypeClass::Allowed_Threats -- Determine what threats this weapon can address.         *
  *                                                                                             *
  *    This routine will examine the capabilities of this weapon and return with the threat     *
@@ -298,6 +268,10 @@ ArmorType Armor_From_Name(char const * name)
  *=============================================================================================*/
 ThreatType WeaponTypeClass::Allowed_Threats(void) const
 {
+	// The loader accepts a weapon with no Projectile=, so Bullet may be NULL for any weapon.
+	if (IsNeverUse || Bullet == NULL) {
+		return(THREAT_NORMAL);
+	}
 	if (Bullet->IsAntiVehicle) {
 		return(THREAT_VEHICLES);
 	}
@@ -305,7 +279,7 @@ ThreatType WeaponTypeClass::Allowed_Threats(void) const
 	if (Bullet->IsAntiAircraft) {
 		threat = ThreatType(threat | THREAT_AIR);
 	}
-	if (Bullet->IsAntiGround) {
+	if (Bullet->May_Hit(TARGET_KIND_LAND) || Bullet->May_Hit(TARGET_KIND_SURFACE) || Bullet->May_Hit(TARGET_KIND_SUBMERGED)) {
 		threat = ThreatType(threat | THREAT_INFANTRY|THREAT_VEHICLES|THREAT_BOATS|THREAT_BUILDINGS);
 	}
 	return(threat);
@@ -328,6 +302,30 @@ bool WeaponTypeClass::Is_Wall_Destroyer(void) const
 
 
 /// <summary>
+/// Reports whether this weapon may hit a target of the kind given, from its projectile's AA=,
+/// AG=, AN= and AS=. A NeverUse=yes weapon or one with no projectile may hit nothing.
+/// </summary>
+bool WeaponTypeClass::May_Hit(TargetKindType kind) const
+{
+	return(!IsNeverUse && Bullet != NULL && Bullet->May_Hit(kind));
+}
+
+
+/// <summary>
+/// Reports whether this weapon may hit the target's kind and, for an object, whether its warhead
+/// may be fired at the object's armor. A map cell has no armor, so only its kind counts.
+/// </summary>
+bool WeaponTypeClass::May_Fire_At(AbstractClass const * target) const
+{
+	if (!May_Hit(target->Target_Kind())) return(false);
+
+	ObjectClass const * object = target->As_ObjectClass();
+	ObjectTypeClass const * type = object != NULL ? object->Class_Of() : NULL;
+	return(type == NULL || WarheadPtr == NULL || WarheadPtr->May_Fire_At(type->Armor));
+}
+
+
+/// <summary>
 /// Adds this weapon type's data to the CRC calculation.
 /// This routine is used by the multiplayer sync checker to prove that every machine agrees
 /// about the weapon, so the projectile and warhead it refers to are submitted by identifier
@@ -338,11 +336,6 @@ void WeaponTypeClass::Compute_CRC(CRCEngine &crc) const
 {
 	BASECLASS::Compute_CRC(crc);
 	crc(AmbientDamage);
-	crc(IsSonic);
-	crc(IsTurboBoosted);
-	crc(IsSupressed);
-	crc(IsCamera);
-	crc(IsLaser);
 	crc(Burst);
 	if (Bullet != NULL) crc(Bullet->Fetch_ID());
 	crc(Attack);
@@ -350,31 +343,40 @@ void WeaponTypeClass::Compute_CRC(CRCEngine &crc) const
 	if (WarheadPtr != NULL) crc(WarheadPtr->Fetch_ID());
 	crc(ROF);
 	crc(Range);
-	crc(Sound.Count());
+	crc(ProjectileRange);
+	for (int i = 0; i < ARRAY_SIZE(BurstDelay); i++) {
+		crc(BurstDelay[i]);
+	}
+	crc(MinimumRange);
 	crc(Anim.Count());
+	for (int i = 0; i < Anim.Count(); i++) {
+		if (Anim[i] != NULL) crc(Anim[i]->Fetch_ID());
+	}
+	if (AttachedParticleSystem != NULL) crc(AttachedParticleSystem->Fetch_ID());
 	crc(UseFireParticles);
+	crc(UseSparkParticles);
+	crc(IsRailgun);
 	crc(IsLobber);
+	crc(IsBright);
 	crc((char)LaserDuration);
 	crc(IsBigLaser);
-	crc(IsRailgun);
+	crc(IsSonic);
+	crc(IsTurboBoosted);
+	crc(IsSupressed);
+	crc(IsCamera);
 	crc(IsElectric);
-	crc(IsBright);
-	crc(UseSparkParticles);
+	crc(IsLaser);
+	crc(IsIonSensitive);
+	crc(IsSuicide);
+	crc(IsDeleteOnSuicide);
+	crc(IsNeverUse);
+	crc(IsDecloakToFire);
 }
 
 
-/// <summary>
-/// Fetches the class identifier of this object.
-/// This routine is used by the persistence machinery to recognize what kind of object it
-/// is about to load back.
-/// </summary>
-/// <param name="retval">Pointer to the identifier to fill in.</param>
-/// <returns>Returns with S_OK, or E_POINTER if no destination was supplied.</returns>
-HRESULT STDMETHODCALLTYPE WeaponTypeClass::GetClassID(CLSID * retval)
+ClassID WeaponTypeClass::Class_ID(void) const
 {
-	if (retval == NULL) return(E_POINTER);
-	*retval = CLSID_WeaponTypeClass;
-	return(S_OK);
+	return(ClassID_WeaponTypeClass);
 }
 
 
@@ -417,6 +419,10 @@ void WeaponTypeClass::Serialize(SaveStreamClass & stream)
 	stream.Serialize(IsElectric);
 	stream.Serialize(IsLaser);
 	stream.Serialize(IsIonSensitive);
+	stream.Serialize(IsSuicide);
+	stream.Serialize(IsDeleteOnSuicide);
+	stream.Serialize(IsNeverUse);
+	stream.Serialize(IsDecloakToFire);
 }
 
 

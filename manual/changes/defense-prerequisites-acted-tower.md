@@ -15,7 +15,4 @@ targets:
 credit: [ZivDero]
 ---
 
-A computer house choosing a base defense now excludes the wall towers its acted side lists from
-the buildings it tests candidate prerequisites against, not the single type `WallTower` names.
-A house whose side omits that type dropped it from the basis without putting it back, so a
-defense naming it as a prerequisite was passed over even while the house owned one.
+`WallTower` under `[General]` in `rules.ini` names the wall tower type, and `AIWallTowers` in a side's `rules.ini` section lists the towers that side's computer houses build. When a computer house chose a base defense, it used to ignore an owned tower of the `WallTower` type if the `AIWallTowers` of the side its country belongs to left that type out. It then passed over every defense that required that tower. The owned tower now meets the prerequisite.

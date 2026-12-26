@@ -29,7 +29,7 @@ class TagClass : public AbstractClass
 		TagClass(TagTypeClass * type=NULL);
 		virtual ~TagClass(void) override;
 
-		virtual HRESULT STDMETHODCALLTYPE GetClassID(CLSID * retval) override;
+		virtual ClassID Class_ID(void) const override;
 
 		virtual void Serialize(SaveStreamClass & stream) override;
 
@@ -75,7 +75,7 @@ class TagClass : public AbstractClass
 
 		/*
 		 * This is the head of the chain of triggers hanging off this tag. Every one of them
-		 * is offered each event the tag springs on.
+		 * is checked against each event that springs the tag.
 		 */
 		TriggerClass *Trigger;
 

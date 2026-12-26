@@ -7,7 +7,6 @@
  * See LICENSE.md for applicable additional terms and warranty disclaimers.
  ******************************************************************************/
 
-#define INCLUDE_COM
 #include "always.h"
 
 #include "partsys.h"
@@ -16,6 +15,7 @@
 #include "_rtti.h"
 #include "ccrand.h"
 #include "cell.h"
+#include "detmath.h"
 #include "foot.h"
 #include "globals.h"
 #include "goptions.h"
@@ -206,7 +206,7 @@ ParticleClass * ParticleSystemClass::Spawn_Held_Particle(Coord const & coord1, C
 /// <returns>Returns with a pointer to the particle created. Otherwise, NULL is returned.</returns>
 ParticleClass * ParticleSystemClass::Spawn_Particle(ParticleTypeClass * type, Coord const & coord)
 {
-	ParticleClass * particle = new ParticleClass(type, coord, COORD_NONE, NULL);
+	ParticleClass * particle = new ParticleClass(type, coord, COORD_NONE, this);
 	if (particle != NULL) {
 		SystemParticles.Add(particle);
 		return(particle);
@@ -558,8 +558,8 @@ void ParticleSystemClass::Railgun_AI(void)
 		int num_particles = (int)((double)total_dist * Class->ParticlesPerCoord);
 		float dist_f = (float)total_dist;
 
-		float elevation = (float)std::asin((double)clamped_z / (double)dist_f);
-		float azimuth = (float)std::acos((double)clamped_x / (double)horiz_dist);
+		float elevation = (float)DetMath::asin((double)clamped_z / (double)dist_f);
+		float azimuth = (float)DetMath::acos((double)clamped_x / (double)horiz_dist);
 
 		if (dy < 0) {
 			azimuth = -azimuth;
@@ -578,8 +578,8 @@ void ParticleSystemClass::Railgun_AI(void)
 				float frac = (float)i / num_particles_f;
 				double angle = dist_f * frac * Class->SpiralDeltaPerCoord;
 
-				double sine = std::sin(angle);
-				double cosine = std::cos(angle);
+				double sine = DetMath::sin(angle);
+				double cosine = DetMath::cos(angle);
 				Vector3 spiral(0.0f, cosine, sine);
 				spiral = mat * spiral;
 				Vector3 scaled = spiral * (float)Class->SpiralRadius;
@@ -603,7 +603,7 @@ void ParticleSystemClass::Railgun_AI(void)
 		}
 
 		if (Class->IsLaser) {
-			new LaserDrawClass(PositionCoord, SpawnCoord, 0, true, Class->LaserColor, RGBClass(0, 0, 0), RGBClass(0, 0, 0), 10, false, true, 0.5f, 0.0f);
+			new LaserDrawClass(PositionCoord, SpawnCoord, 0, Class->LaserColor, RGBClass(0, 0, 0), RGBClass(0, 0, 0), 10, false, true, 0.5f, 0.0f);
 		}
 
 		IsMarkedForDeletion = true;
@@ -858,9 +858,18 @@ void ParticleSystemClass::Serialize(SaveStreamClass & stream)
 void ParticleSystemClass::Compute_CRC(CRCEngine & crc) const
 {
 	BASECLASS::Compute_CRC(crc);
+	if (Class != NULL) {
+		crc(Class->Fetch_ID());
+	}
+	crc(CoordOffset.X);
+	crc(CoordOffset.Y);
+	crc(CoordOffset.Z);
 	for (int i = 0; i < SystemParticles.Count(); i++) {
 		crc(SystemParticles[i]->Fetch_ID());
 	}
+	crc(SpawnCoord.X);
+	crc(SpawnCoord.Y);
+	crc(SpawnCoord.Z);
 	if (Source != NULL) {
 		crc(Source->Fetch_ID());
 	}
@@ -869,21 +878,15 @@ void ParticleSystemClass::Compute_CRC(CRCEngine & crc) const
 	}
 	crc(SpawnFrames);
 	crc(Lifetime);
+	crc(SparkSpawnFrames);
+	crc(IsMarkedForDeletion);
+	crc(IsRandomSparkDirection);
 }
 
 
-/// <summary>
-/// Fetches the class identifier for this object.
-/// This routine is part of the persistence support. The save process records the
-/// identifier so that the load process knows what kind of object to build.
-/// </summary>
-/// <param name="retval">Pointer to the class identifier to fill in.</param>
-/// <returns>Returns with S_OK, or E_POINTER if no destination was supplied.</returns>
-HRESULT STDMETHODCALLTYPE ParticleSystemClass::GetClassID(CLSID * retval)
+ClassID ParticleSystemClass::Class_ID(void) const
 {
-	if (retval == NULL) return(E_POINTER);
-	*retval = CLSID_ParticleSystemClass;
-	return(S_OK);
+	return(ClassID_ParticleSystemClass);
 }
 
 

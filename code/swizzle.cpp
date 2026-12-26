@@ -11,13 +11,10 @@
 
 #include "swizzle.h"
 
-#include "conquer.h"
 #include "dbgprint.h"
-#include "msgbox.h"
 
 #include <algorithm>
-#include <stdio.h>
-#include <stdlib.h>
+#include <unordered_map>
 
 
 SwizzleManagerClass Swizzler;
@@ -46,6 +43,14 @@ static char const * Base_Name(char const * path)
 }
 
 
+namespace {
+
+std::unordered_map<void const *, SwizzleIDType> IDTable;
+SwizzleIDType NextID = 1;
+
+}	// namespace
+
+
 /// <summary>
 /// Constructor for the pointer swizzle manager.
 /// The request and pointer tables are given generous room up front, since a save game
@@ -59,23 +64,75 @@ SwizzleManagerClass::SwizzleManagerClass(void)
 
 
 /// <summary>
+/// Starts a fresh numbering of saved identities.
+/// </summary>
+/// <remarks>An identity only has to be unique within one saved game, so the save code
+/// calls this before it writes the first record.</remarks>
+void SwizzleManagerClass::Begin_Save(void)
+{
+	IDTable.clear();
+	NextID = 1;
+}
+
+
+/// <summary>
+/// Saves every pointer to an object that has no record of its own under a fixed identity.
+/// </summary>
+/// <param name="pointer">The object that pointers in the save may name.</param>
+/// <param name="id">The identity to save those pointers under. It must lie above any
+/// identity the save numbers, and the load must announce it through Here_I_Am.</param>
+/// <remarks>Call this after Begin_Save, which forgets the assignment.</remarks>
+void SwizzleManagerClass::Assign_ID(void const * pointer, SwizzleIDType id)
+{
+	IDTable[pointer] = id;
+}
+
+
+/// <summary>
+/// Fetches the identity a pointer is saved under.
+/// Pointers are numbered in the order the save first meets them, so what a save holds
+/// does not depend on where the objects happened to sit in memory, or on how wide a
+/// pointer is on the host that wrote it.
+/// </summary>
+/// <param name="pointer">The pointer being written, which may be null.</param>
+/// <returns>Returns with the identity to write in the pointer's place, or zero for a
+/// null pointer.</returns>
+SwizzleIDType SwizzleManagerClass::ID_Of(void const * pointer)
+{
+	if (pointer == nullptr) {
+		return(0);
+	}
+
+	auto found = IDTable.find(pointer);
+	if (found != IDTable.end()) {
+		return(found->second);
+	}
+
+	SwizzleIDType const id = NextID++;
+	IDTable.emplace(pointer, id);
+	return(id);
+}
+
+
+/// <summary>
 /// Registers a saved pointer to be resolved later.
 /// The load code calls this routine for every pointer it reads back, since the value on
 /// disk is a swizzle ID rather than an address. The request is remembered and the pointer
 /// is cleared until the tables are resolved and the real address is known.
 /// </summary>
 /// <param name="pointer">Pointer to the pointer that needs resolving.</param>
+/// <param name="id">The identity read from the save in the pointer's place.</param>
 /// <param name="ownertype">The type of the record being read, for the failure report.</param>
 /// <param name="ownerid">The swizzle ID of the record being read.</param>
 /// <param name="slottype">The type the pointer slot names.</param>
-void SwizzleManagerClass::Swizzle(void ** pointer, char const * ownertype, uintptr_t ownerid, char const * slottype, char const * file, unsigned int line)
+void SwizzleManagerClass::Swizzle(void ** pointer, SwizzleIDType id, char const * ownertype, SwizzleIDType ownerid, char const * slottype, char const * file, unsigned int line)
 {
 	if (pointer == NULL) {
 		return;
 	}
 
-	uintptr_t id = (uintptr_t)(*pointer);
 	if (id == 0) {
+		*pointer = nullptr;
 		return;
 	}
 
@@ -93,27 +150,25 @@ void SwizzleManagerClass::Swizzle(void ** pointer, char const * ownertype, uintp
 /// </summary>
 /// <param name="id">The swizzle ID the object was saved under.</param>
 /// <param name="pointer">The address the object now resides at.</param>
-void SwizzleManagerClass::Here_I_Am(uintptr_t id, void * pointer)
+void SwizzleManagerClass::Here_I_Am(SwizzleIDType id, void * pointer)
 {
 	PointerTable.emplace_back(id, pointer);
 }
 
 
 /// <summary>
-/// Fills in every outstanding pointer request.
-/// The requests registered by Swizzle are matched
-/// against the addresses announced by Here_I_Am, and each real address is written into the
-/// pointer that asked for it. Both tables are emptied once the matching is done.
+/// Writes the announced address into every pointer registered by Swizzle, then empties both
+/// tables.
 /// </summary>
-/// <remarks>Every ID handed to Swizzle must have been announced by Here_I_Am. An unmatched
-/// request is fatal: by this point the game state it belonged to has already been replaced,
-/// so the orphans are reported and the game exits rather than run on dangling pointers.
-/// </remarks>
-void SwizzleManagerClass::Resolve(void)
+/// <remarks>A request whose ID nobody announced is logged and its pointer stays null. The
+/// requests that did match are still written, so on failure the caller has a partly built
+/// game, as after a failed record.</remarks>
+/// <returns>bool; Was every request matched?</returns>
+bool SwizzleManagerClass::Resolve(void)
 {
 	if (RequestTable.empty()) {
 		Discard();
-		return;
+		return(true);
 	}
 
 	std::sort(PointerTable.begin(), PointerTable.end(),
@@ -126,25 +181,24 @@ void SwizzleManagerClass::Resolve(void)
 	 */
 	for (unsigned int index = 1; index < PointerTable.size(); index++) {
 		if (PointerTable[index].ID == PointerTable[index - 1].ID) {
-			DebugString("SWIZZLE: ID %08IX was announced twice, at %p and at %p.\n",
+			DebugString("SWIZZLE: ID %08X was announced twice, at %p and at %p.\n",
 				PointerTable[index].ID, PointerTable[index - 1].Pointer, PointerTable[index].Pointer);
 		}
 	}
 
 	int orphans = 0;
-	SwizzleRequestClass const * first_orphan = NULL;
 
 	for (SwizzleRequestClass const & request : RequestTable) {
 
 		auto entry = std::lower_bound(PointerTable.begin(), PointerTable.end(), request.ID,
-			[](SwizzlePointerClass const & left, uintptr_t id) { return(left.ID < id); });
+			[](SwizzlePointerClass const & left, SwizzleIDType id) { return(left.ID < id); });
 
 		if (entry != PointerTable.end() && entry->ID == request.ID) {
-			*(uintptr_t *)request.Pointer = (uintptr_t)entry->Pointer;
+			*(void **)request.Pointer = entry->Pointer;
 			continue;
 		}
 
-		DebugString("SWIZZLE: Nothing announced ID %08IX, wanted by a %s slot in %s record %08IX, serialized at %s(%u).\n",
+		DebugString("SWIZZLE: Nothing announced ID %08X, wanted by a %s slot in %s record %08X, serialized at %s(%u).\n",
 			request.ID,
 			request.SlotType != NULL ? request.SlotType : "<unknown>",
 			request.OwnerType != NULL ? request.OwnerType : "<unknown>",
@@ -152,32 +206,28 @@ void SwizzleManagerClass::Resolve(void)
 			Base_Name(request.File),
 			request.Line);
 
-		if (orphans == 0) {
-			first_orphan = &request;
-		}
 		orphans++;
 	}
 
 	if (orphans > 0) {
-		char txt[512];
-		sprintf(txt, "Save game load failed!  %d pointer(s) could not be remapped.\n\n"
-			"The first names ID %08IX, wanted by a %s slot in %s record %08IX,\n"
-			"serialized at %s(%u).\n\n"
-			"The game will now exit.",
-			orphans,
-			first_orphan->ID,
-			first_orphan->SlotType != NULL ? first_orphan->SlotType : "<unknown>",
-			first_orphan->OwnerType != NULL ? first_orphan->OwnerType : "<unknown>",
-			first_orphan->OwnerID,
-			Base_Name(first_orphan->File),
-			first_orphan->Line);
-		WWMessageBox()._Process(txt, 0);
-
-		Emergency_Exit();
-		exit(EXIT_FAILURE);
+		DebugString("SWIZZLE: %d pointer(s) could not be remapped.\n", orphans);
 	}
 
 	Discard();
+	return(orphans == 0);
+}
+
+
+/// <summary>
+/// Takes back everything registered since the mark.
+/// The slots those requests name were left null by Swizzle and nothing has filled them,
+/// since Resolve runs only after every record has been read, so dropping the requests is
+/// all it takes to let the objects holding them be destroyed.
+/// </summary>
+void SwizzleManagerClass::Abandon(MarkType const & mark)
+{
+	RequestTable.resize(mark.Requests);
+	PointerTable.resize(mark.Pointers);
 }
 
 

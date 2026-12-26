@@ -34,6 +34,11 @@
 #include "wsproto.h"
 
 
+// A tunnelled datagram leads with the sender's and the recipient's tunnel IDs, which is
+// all the tunnel server reads in order to forward it.
+#define TUNNEL_HEADER_SIZE 4
+
+
 /*
 **	Class to allow access to UDP specific portions of the Winsock interface.
 **
@@ -94,32 +99,6 @@ class UDPInterfaceClass : public WinsockInterfaceClass {
 		// should see, which a caller draining the socket passes over.
 		TransferResult Send_To(void const * buffer, int length, IPXAddressClass const & to);
 		TransferResult Receive_From(void * buffer, int length, IPXAddressClass & from);
-
-		/*
-		 * A destination the OS reports as unreachable (a LAN_Peers entry whose machine
-		 * has left the network, so the ARP for its address never resolves) is skipped
-		 * for a while instead of retried: every retry is a wasted datagram, and the
-		 * send queue used to jam behind it and stall the whole lobby. Records expire,
-		 * so a machine that comes back rejoins on its own.
-		 */
-		struct UnreachableTarget {
-			unsigned long IP;         // network order
-			unsigned short Port;      // network order
-			unsigned long Until;      // TickCount after which the target is retried
-			bool Logged;              // one log line per address per session
-
-			// The vector's bookkeeping (duplicate checks through ID) compares
-			// records, so the comparison must exist even though the records are
-			// only ever found by address here.
-			bool operator==(UnreachableTarget const & that) const {
-				return(IP == that.IP && Port == that.Port && Until == that.Until && Logged == that.Logged);
-			}
-		};
-
-		bool Is_Target_Unreachable(IPXAddressClass const & address);
-		void Mark_Target_Unreachable(IPXAddressClass const & address);
-
-		DynamicVectorClass <UnreachableTarget> UnreachableTargets;
 
 		/*
 		**	Addresses to send to when broadcasting a packet.

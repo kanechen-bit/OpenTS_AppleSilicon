@@ -29,7 +29,7 @@ class ScriptClass : public AbstractClass
 		ScriptClass(ScriptTypeClass *type = NULL);
 		virtual ~ScriptClass(void) override;
 
-		virtual HRESULT STDMETHODCALLTYPE GetClassID(CLSID * retval) override;
+		virtual ClassID Class_ID(void) const override;
 
 		virtual void Serialize(SaveStreamClass & stream) override;
 
@@ -46,15 +46,14 @@ class ScriptClass : public AbstractClass
 		bool Next_Mission(void);
 		bool Has_Missions_Remaining(void);
 
+		ScriptTypeClass const * Class_Of(void) const {return(Class);}
+
 	private:
 		/*
 		 * Pointer to the script type that supplies the mission list this script is working
 		 * its way through. Any number of teams may be running scripts of the same type.
 		 */
 		ScriptTypeClass *Class;
-
-		/// Unused
-		int Unused1;
 
 		/*
 		 * This is the mission line that the script is presently sitting on. It advances as
@@ -76,7 +75,7 @@ class ScriptTypeClass : public AbstractTypeClass
 
 		static ScriptTypeClass * Find_Or_Make(char const * ininame = NULL);
 
-		virtual HRESULT STDMETHODCALLTYPE GetClassID(CLSID * retval) override;
+		virtual ClassID Class_ID(void) const override;
 
 		static void Read_All(CCINIClass const & ini, INIScopeType scope);
 		static void Write_All(CCINIClass & ini, INIScopeType scope);

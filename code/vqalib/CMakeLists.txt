@@ -27,15 +27,10 @@ set_target_properties(VQALib PROPERTIES
 target_compile_options(VQALib PRIVATE ${OPENTS_COMPILE_OPTIONS})
 
 target_compile_definitions(VQALib PRIVATE
+    WIN32
+    _WINDOWS
     NOMINMAX
 )
-
-# WIN32 and _WINDOWS are the supported target's own macros. Defining them anywhere
-# else would hide the #if !defined(_WIN32) implementations from the compiler and
-# defeat the point of configuring an unsupported target.
-if(WIN32)
-    target_compile_definitions(VQALib PRIVATE WIN32 _WINDOWS)
-endif()
 
 # Callers reach the vqaplay.h family through the library, while the player itself reaches
 # back into the engine for ahandle.h, which owns the sound handle it plays through.

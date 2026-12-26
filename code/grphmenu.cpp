@@ -13,16 +13,16 @@
 
 #include "_keyboar.h"
 #include "_surface.h"
+#include "_ui.h"
 #include "ccfile.h"
 #include "globals.h"
 #include "grphmitm.h"
 #include "ini.h"
 #include "keyboard.h"
 #include "msanim.h"
-#include "msgloop.h"
 #include "ownrdraw.h"
 #include "theme.h"
-
+#include "ui/uishell.h"
 
 GraphicMenu * _Graphic_Menu(INIClass const & ini, const char * name);
 GraphicMenuItem * GM_Create_Item_From_INI(const char * name, INIClass const & ini, MSEngine & engine, Point2D & image_size);
@@ -75,7 +75,7 @@ GraphicMenu * _Graphic_Menu(INIClass const & ini, const char * name)
 	Point2D pt(0,0);
 
 	if (has_background) {
-		strncat(buffer, ".VQA", sizeof(buffer));
+		strncat(buffer, ".VQA", sizeof(buffer) - strlen(buffer) - 1);
 		MSAnim * anim = NULL;
 		if (CCFileClass(buffer).Is_Available()) {
 			anim = new MSVQAnim(buffer, AlternateSurface, menu->Engine.Get_Anims(), true);
@@ -176,66 +176,21 @@ int GraphicMenu::Presentation(void)
 
 	Keyboard->Clear();
 
-	// The backdrop animation is allowed to keep playing while the menu is
-	// interactive -- the main loop advances it every frame. Waiting for it to
-	// finish here (the original behaviour) blocks all input until the backdrop
-	// ends, which on this port can be a long or never-ending loop and looks
-	// like the menu has frozen. Start it and go straight to the input loop.
+	if (CurrentAnim != NULL) {
+		Engine.Wait_For_Anim(CurrentAnim);
+	}
+
 	Engine.Restore_Anims(AlternateSurface->Get_Rect());
 	Engine.Restore_And_Advance();
 
 	while (!done) {
-		Hide_Mouse();
 		Engine.Wait_For_Focus();
-		Show_Mouse();
-
-		/*
-		**	Pump the message queue every pass so the polled pointer and
-		**	keyboard state stay current. The menu reads Get_Mouse_X/Y and
-		**	Keyboard->Check() (not window messages) to decide what the
-		**	player is doing; those values are only refreshed when the queue
-		**	is drained and the window procedure sees WM_MOUSEMOVE /
-		**	WM_LBUTTONDOWN / WM_KEYDOWN. Without this the Westwood title
-		**	screen comes up but input is dead and the loop spins forever.
-		*/
-		Windows_Message_Handler();
 
 		Point2D mouse(Get_Mouse_X(), Get_Mouse_Y());
-
-		/*
-		**	Temporary port diagnostic: the menu is the acceptance point for input,
-		**	so this shows what the game actually sees -- the polled pointer
-		**	position and the key or click drawn from the keyboard buffer. Remove
-		**	once the input path is settled.
-		*/
-		{
-			static int lastx = -1;
-			static int lasty = -1;
-			if (mouse.X != lastx || mouse.Y != lasty) {
-				lastx = mouse.X;
-				lasty = mouse.Y;
-
-				/*
-				**	Temporary port diagnostic: the raw pointer alongside the game
-				**	position, so the window-to-game mapping can be read off a
-				**	single line instead of inferred.
-				*/
-				POINT raw;
-				GetCursorPos(&raw);
-				OPENTS_IF_IO_TRACE fprintf(stderr, "[PORTMENU] mouse=(%d,%d) screen=(%d,%d)\n",
-					(int)mouse.X, (int)mouse.Y, (int)raw.x, (int)raw.y);
-			}
-		}
 
 		if (Keyboard->Check() != KN_NONE) {
 			KeyNumType key = Keyboard->Get();
 			GraphicMenuItem * temp = (key == KN_LMOUSE || key == KN_RETURN) ? Get_Item_Under_Mouse(mouse) : Get_Item_For_Key(key);
-
-			{
-				OPENTS_IF_IO_TRACE fprintf(stderr, "[PORTMENU] key=0x%X mouse=(%d,%d) -> item %s\n",
-					(unsigned)key, (int)mouse.X, (int)mouse.Y,
-					temp != NULL ? "HIT" : "miss");
-			}
 
 			if (temp != NULL) {
 				if (item != temp) {
@@ -259,28 +214,16 @@ int GraphicMenu::Presentation(void)
 				if (temp != NULL) {
 					temp->Set_Selected(true);
 				}
-
-				/*
-				**	Temporary port diagnostic (see the loop above). Selection is
-				**	driven purely by the pointer, so this reports a synthetic
-				**	pointer move without the test having to click anything.
-				*/
-				OPENTS_IF_IO_TRACE fprintf(stderr, "[PORTMENU] selection -> item id %d at (%d,%d)\n",
-					item != NULL ? item->Get_ID() : -1, (int)mouse.X, (int)mouse.Y);
 			}
 		}
+
+		UIShell.Tick();
 
 		Engine.Wait_Delay(1);
 	}
 
 	if (item != NULL) {
 		item->Action(&Engine);
-	}
-
-	// Temporary port diagnostic (see the loop above).
-	{
-		OPENTS_IF_IO_TRACE fprintf(stderr, "[PORTMENU] menu '%s' chose item id %d\n",
-			ThemeName.Peek(), item != NULL ? item->Get_ID() : -1);
 	}
 
 	OwnerDraw::Release_Mouse();

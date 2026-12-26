@@ -39,16 +39,17 @@
  *   TEventClass::operator () -- Action operator to see if event is satisfied.                 *
  * - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
 
-#define INCLUDE_COM
 #include "always.h"
 
 #include "tevent.h"
 
+#include "_rules.h"
 #include "building.h"
 #include "builtype.h"
 #include "globals.h"
 #include "house.h"
 #include "incdec.h"
+#include "rules.h"
 #include "savestream.h"
 #include "scenario.h"
 #include "sun.h"
@@ -124,7 +125,34 @@ static const struct {
 	{"Credits below...","Triggers when the house (for this trigger) credit total is below this specified amount."},
 	{"Paralyzed", "Triggers when a object is paralyzed under EMP effect or web."},
 	{"Enemy In Spotlight... (repeating)", "Triggers when an enemy unit enters the spotlight cast by the attached building. Unlike the other spotlight event, this one is re-tested every time the trigger is polled instead of staying satisfied once it has fired."},
-	{"Limped", "Triggers when a object has been limped by a limpet drone."}
+	{"Limped", "Triggers when a object has been limped by a limpet drone."},
+	{"Compare Global with Constant", "A Vinifera event that OpenTS does not implement."},
+	{"Compare Global with Global", "A Vinifera event that OpenTS does not implement."},
+	{"Compare Global with Local", "A Vinifera event that OpenTS does not implement."},
+	{"Global equals Constant", "A Vinifera event that OpenTS does not implement."},
+	{"Global equals Global", "A Vinifera event that OpenTS does not implement."},
+	{"Global equals Local", "A Vinifera event that OpenTS does not implement."},
+	{"Global greater than Constant", "A Vinifera event that OpenTS does not implement."},
+	{"Global greater than Global", "A Vinifera event that OpenTS does not implement."},
+	{"Global greater than Local", "A Vinifera event that OpenTS does not implement."},
+	{"Global less than Constant", "A Vinifera event that OpenTS does not implement."},
+	{"Global less than Global", "A Vinifera event that OpenTS does not implement."},
+	{"Global less than Local", "A Vinifera event that OpenTS does not implement."},
+	{"Compare Local with Constant", "A Vinifera event that OpenTS does not implement."},
+	{"Compare Local with Global", "A Vinifera event that OpenTS does not implement."},
+	{"Compare Local with Local", "A Vinifera event that OpenTS does not implement."},
+	{"Local equals Constant", "A Vinifera event that OpenTS does not implement."},
+	{"Local equals Global", "A Vinifera event that OpenTS does not implement."},
+	{"Local equals Local", "A Vinifera event that OpenTS does not implement."},
+	{"Local greater than Constant", "A Vinifera event that OpenTS does not implement."},
+	{"Local greater than Global", "A Vinifera event that OpenTS does not implement."},
+	{"Local greater than Local", "A Vinifera event that OpenTS does not implement."},
+	{"Local less than Constant", "A Vinifera event that OpenTS does not implement."},
+	{"Local less than Global", "A Vinifera event that OpenTS does not implement."},
+	{"Local less than Local", "A Vinifera event that OpenTS does not implement."},
+	{"Building does not exist", "Triggers when the house has no buildings of the specified type."},
+	{"Destroyed, Units, Naval...", "Triggers when all naval units of the specified house have been destroyed. A vehicle is naval when its movement zone is Water or WaterBeach."},
+	{"Destroyed, Units, Land...", "Triggers when all land units of the specified house have been destroyed. Land units are infantry and every vehicle that is not naval."}
 };
 #endif
 
@@ -300,7 +328,7 @@ bool TEventClass::operator () (TEventType event, HouseClass const * house, Objec
 	else if (Event == TEVENT_NEAR_WAYPOINT) {
 		if (event != Event) return(false);
 		Coord waypoint_coord(Scen->Get_Waypoint_Coord(Data.Value));
-		if (object->Distance(waypoint_coord) > (CELL_LEPTON_W*5)) {
+		if (object->Distance(waypoint_coord) > Rule->ComesNearWaypointDistance) {
 			return(false);
 		}
 		return(true);
@@ -372,6 +400,11 @@ bool TEventClass::operator () (TEventType event, HouseClass const * house, Objec
 			*/
 			case TEVENT_BUILDING_EXISTS:
 				if (house->BQuantity.Value(Data.Structure) == 0) return(false);
+				tripped = true;
+				break;
+
+			case TEVENT_BUILDING_NOT_EXISTS:
+				if (house->ABQuantity.Value(Data.Structure) != 0) return(false);
 				tripped = true;
 				break;
 
@@ -459,6 +492,14 @@ bool TEventClass::operator () (TEventType event, HouseClass const * house, Objec
 				if (house->CurUnits > 0 || house->CurInfantry > 0) return(false);
 				break;
 
+			case TEVENT_NAVAL_UNITS_DESTROYED:
+				if (house->CurNaval > 0) return(false);
+				break;
+
+			case TEVENT_LAND_UNITS_DESTROYED:
+				if (house->CurLand() > 0 || house->CurInfantry > 0) return(false);
+				break;
+
 			/*
 			**	Verify that all buildings and units have been destroyed.
 			*/
@@ -491,18 +532,23 @@ bool TEventClass::operator () (TEventType event, HouseClass const * house, Objec
  * HISTORY:                                                                                    *
  *   11/28/1995 JLB : Created.                                                                 *
  *=============================================================================================*/
-void TEventClass::Build_INI_Entry(char * ptr) const
+void TEventClass::Build_INI_Entry(char * ptr, std::size_t size) const
 {
 	int code = 0;
 	int val = Data.Value;
 	NeedType need = Event_Needs(Event);
+
+	// The caller has already put the event count and a comma in the buffer, so this appends.
+	std::size_t const used = strlen(ptr);
+	if (used >= size) {
+		return;
+	}
+
 	if (Team != NULL) {
 		code = 1;
-		ptr += strlen(ptr);
-		wsprintf(ptr, "%d,%d,%s", Event, code, (char const *)Team->IniName);
+		snprintf(ptr + used, size - used, "%d,%d,%s", Event, code, (char const *)Team->IniName);
 	} else {
-		ptr += strlen(ptr);
-		wsprintf(ptr, "%d,%d,%d", Event, code, val);
+		snprintf(ptr + used, size - used, "%d,%d,%d", Event, code, val);
 	}
 }
 
@@ -569,6 +615,8 @@ NeedType Event_Needs(TEventType event)
 		case TEVENT_HOUSE_DISCOVERED:
 		case TEVENT_BUILDINGS_DESTROYED:
 		case TEVENT_UNITS_DESTROYED:
+		case TEVENT_NAVAL_UNITS_DESTROYED:
+		case TEVENT_LAND_UNITS_DESTROYED:
 		case TEVENT_ALL_DESTROYED:
 		case TEVENT_LOW_POWER:
 		case TEVENT_ATTACKED_BY:
@@ -594,6 +642,7 @@ NeedType Event_Needs(TEventType event)
 			return(NEED_LOCAL);
 
 		case TEVENT_BUILDING_EXISTS:
+		case TEVENT_BUILDING_NOT_EXISTS:
 		case TEVENT_BUILD:
 			return(NEED_STRUCTURE);
 
@@ -754,6 +803,7 @@ AttachType Attaches_To(TEventType event)
 		case TEVENT_LOW_POWER:
 		case TEVENT_EVAC_CIVILIAN:
 		case TEVENT_BUILDING_EXISTS:
+		case TEVENT_BUILDING_NOT_EXISTS:
 		case TEVENT_BUILD:
 		case TEVENT_BUILD_UNIT:
 		case TEVENT_BUILD_INFANTRY:
@@ -762,6 +812,8 @@ AttachType Attaches_To(TEventType event)
 		case TEVENT_BUILDINGS_DESTROYED:
 		case TEVENT_NBUILDINGS_DESTROYED:
 		case TEVENT_UNITS_DESTROYED:
+		case TEVENT_NAVAL_UNITS_DESTROYED:
+		case TEVENT_LAND_UNITS_DESTROYED:
 		case TEVENT_NUNITS_DESTROYED:
 		case TEVENT_ALL_DESTROYED:
 		case TEVENT_HOUSE_DISCOVERED:
@@ -832,25 +884,16 @@ void TEventClass::Compute_CRC(CRCEngine & crc) const
 {
 	BASECLASS::Compute_CRC(crc);
 
-	if (Next != NULL) crc(Next->Fetch_ID());
+	if (Next != NULL) crc(Next->HeapID);
 	crc(Event);
-	if (Team != NULL) crc(Team->Fetch_ID());
+	if (Team != NULL) crc(Team->HeapID);
 	crc((int)Data.Value);
 }
 
 
-/// <summary>
-/// Fetches the class identifier of this object.
-/// This routine is used by the persistence machinery to recognize what kind of object it
-/// is about to load back.
-/// </summary>
-/// <param name="retval">Pointer to the identifier to fill in.</param>
-/// <returns>Returns with S_OK, or E_POINTER if no destination was supplied.</returns>
-HRESULT STDMETHODCALLTYPE TEventClass::GetClassID(CLSID * retval)
+ClassID TEventClass::Class_ID(void) const
 {
-	if (retval == NULL) return(E_POINTER);
-	*retval = CLSID_EventClass;
-	return(S_OK);
+	return(ClassID_EventClass);
 }
 
 

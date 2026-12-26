@@ -50,14 +50,18 @@
 #if defined(_WIN32)
 
 #include "misc.h"
+#include "proto/wire.h"
 #include "resource.h"
 #include "version.h"
 #include "win.h"
 
+#include <commctrl.h>
+#include <crtdbg.h>
 #include <dbghelp.h>
 #include <tlhelp32.h>
 
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <csignal>
 #include <cstdarg>
@@ -66,6 +70,7 @@
 #include <cstring>
 #include <eh.h>
 #include <exception>
+#include <thread>
 
 #define MS_VC_THREAD_NAME_EXCEPTION			0x406D1388
 #define MS_CPP_EXCEPTION					0xE06D7363
@@ -80,6 +85,7 @@
 #define DUMPER_TIMEOUT_MS					60000
 #define LOG_TAIL_BYTES						(256 * 1024)
 #define EXCEPTION_FOLDER_DAYS				30
+#define RESULT_PREFIX_SIZE					(64 * 1024)
 
 #if defined(_M_X64)
 
@@ -270,6 +276,19 @@ static ExceptionCodeType const ExceptionCodes[] = {
 static char TestMode[32];
 static bool TestSectionFault = false;
 static bool TestDumperFault = false;
+
+static bool Unattended = false;
+
+// The launch result a crash writes, stored before the crash because the handler cannot
+// allocate. ResultBuffer has room for the registered prefix and the folder field.
+static std::atomic<bool> ResultRegistered { false };
+static char ResultPath[MAX_PATH];
+static char ResultTemporaryPath[MAX_PATH];
+static unsigned ResultPrefixLength = 0;
+static unsigned ResultFolderField = 0;
+static std::uint8_t ResultBuffer[RESULT_PREFIX_SIZE + 3 * MAX_PATH + 16];
+static wchar_t ResultWideFolder[MAX_PATH];
+static char ResultFolderText[3 * MAX_PATH];
 
 static bool Resolve_Symbol(DWORD_PTR address, char * name, unsigned name_size, DWORD_PTR * displacement);
 static bool Resolve_Line(DWORD_PTR address, char * file, unsigned file_size, unsigned * line);
@@ -1269,6 +1288,25 @@ static bool Write_Whole_File(char const * path, void const * data, DWORD length,
 
 
 /// <summary>
+/// Writes data to the file temporary and renames it over path, so a reader of path never sees a
+/// partly written file. The folder must exist. Does not allocate, so the crash handler can call
+/// it.
+/// </summary>
+/// <returns>True when path holds data. On false the temporary file is deleted, and path holds
+/// what it held before.</returns>
+bool Replace_File(char const * path, char const * temporary, void const * data, unsigned length)
+{
+	if (Write_Whole_File(temporary, data, DWORD(length), FILE_ATTRIBUTE_NORMAL | FILE_FLAG_WRITE_THROUGH)
+				&& MoveFileExA(temporary, path, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+		return(true);
+	}
+
+	DeleteFileA(temporary);
+	return(false);
+}
+
+
+/// <summary>
 /// Writes a minidump of the crashed process.
 /// </summary>
 /// <param name="path">The file to write.</param>
@@ -1414,6 +1452,32 @@ static bool Create_Artifact_Folder(void)
 
 
 /// <summary>
+/// Writes the registered launch result with the crash report folder added. Does nothing when no
+/// result is registered.
+/// </summary>
+static void Write_Launch_Result(void)
+{
+	if (!ResultRegistered.load()) {
+		return;
+	}
+
+	// A protobuf string is UTF-8, and the folder is in the ANSI code page.
+	ResultFolderText[0] = '\0';
+	if (MultiByteToWideChar(CP_ACP, 0, ArtifactFolder, -1, ResultWideFolder, MAX_PATH) == 0
+				|| WideCharToMultiByte(CP_UTF8, 0, ResultWideFolder, -1, ResultFolderText, sizeof(ResultFolderText), NULL, NULL) == 0) {
+		ResultFolderText[0] = '\0';
+	}
+
+	std::size_t length = ResultPrefixLength;
+	if (ResultFolderText[0] != '\0') {
+		ProtoWire::Put_Text_Field(ResultBuffer, length, ResultFolderField, ResultFolderText);
+	}
+
+	Replace_File(ResultPath, ResultTemporaryPath, ResultBuffer, unsigned(length));
+}
+
+
+/// <summary>
 /// Writes every artifact for this crash into a folder of its own.
 /// </summary>
 /// <param name="e_info">The saved machine state of the crashing thread.</param>
@@ -1446,6 +1510,8 @@ static void Write_Crash_Artifacts(EXCEPTION_POINTERS * e_info, DWORD crashed_thr
 	// machine is lost before the file system catches up.
 	Write_Whole_File(report_path, ExceptionReport, ExceptionReportLength,
 				FILE_ATTRIBUTE_NORMAL | FILE_FLAG_WRITE_THROUGH);
+
+	Write_Launch_Result();
 }
 
 
@@ -1553,9 +1619,6 @@ static void Release_Display(void)
 {
 	ClipCursor(NULL);
 
-	while (ShowCursor(TRUE) < 0) {
-	}
-
 	if (!WindowedMode && MainWindow != NULL) {
 		// Asynchronous because the thread that owns the window is parked in the filter and
 		// will never answer a message. The dialog is topmost, so this only tidies up behind.
@@ -1569,6 +1632,10 @@ static void Release_Display(void)
 /// </summary>
 static void Show_Recursion_Notice(void)
 {
+	if (Unattended) {
+		return;
+	}
+
 	char message[MAX_PATH + 256];
 
 	if (ArtifactFolder[0] != '\0') {
@@ -1589,6 +1656,19 @@ static void Show_Recursion_Notice(void)
 /// </summary>
 [[noreturn]] static void Show_Exception_Dialog(void)
 {
+	if (Unattended) {
+		char message[MAX_PATH + 64];
+		snprintf(message, sizeof(message), "The game crashed. A report was saved to %s\r\n", ArtifactFolder);
+
+		DWORD written = 0;
+		HANDLE const error = GetStdHandle(STD_ERROR_HANDLE);
+		if (error != NULL && error != INVALID_HANDLE_VALUE) {
+			WriteFile(error, message, (DWORD)strlen(message), &written, NULL);
+		}
+
+		Terminate_Now();
+	}
+
 	Release_Display();
 
 	INT_PTR const result = DialogBoxParam(ProgramInstance, MAKEINTRESOURCE(IDD_EXCEPTION), NULL,
@@ -1661,7 +1741,7 @@ static void Save_Machine_State(EXCEPTION_POINTERS * e_info, DWORD self)
 	// The artifacts are safe, and the dumper owns the dialog and the exit from here.
 	for (;;) {
 		SuspendThread(GetCurrentThread());
-		Sleep(1000);
+		std::this_thread::sleep_for(std::chrono::milliseconds(1000));
 	}
 }
 
@@ -2060,6 +2140,53 @@ void Exception_Register_Log_File(char const * path)
 
 
 /// <summary>
+/// Makes a crash write prefix, an encoded result, to path, followed by the crash report folder
+/// as text field folder_field. Replaces any earlier registration; a null path leaves none. The
+/// handler cannot allocate, so prefix is copied here; call this again whenever the result changes.
+/// </summary>
+/// <returns>bool; False when the prefix or the path is too long, and then nothing is
+/// registered.</returns>
+bool Exception_Register_Result(char const * path, void const * prefix, unsigned length, unsigned folder_field)
+{
+	ResultRegistered.store(false);
+
+	if (path == NULL) {
+		return(true);
+	}
+	if (length > RESULT_PREFIX_SIZE || strlen(path) + sizeof(".tmp") > MAX_PATH) {
+		return(false);
+	}
+
+	snprintf(ResultPath, sizeof(ResultPath), "%s", path);
+	snprintf(ResultTemporaryPath, sizeof(ResultTemporaryPath), "%s.tmp", path);
+	if (length != 0) {
+		memcpy(ResultBuffer, prefix, length);
+	}
+	ResultPrefixLength = length;
+	ResultFolderField = folder_field;
+
+	ResultRegistered.store(true);
+	return(true);
+}
+
+
+void Exception_Set_Unattended(bool unattended)
+{
+	Unattended = unattended;
+
+	if (unattended) {
+		// An unattended failed assertion writes to stderr and aborts, and the abort is reported
+		// as a crash; nobody is there to answer the runtime library's dialog.
+		_set_error_mode(_OUT_TO_STDERR);
+		_CrtSetReportMode(_CRT_ASSERT, _CRTDBG_MODE_FILE | _CRTDBG_MODE_DEBUG);
+		_CrtSetReportFile(_CRT_ASSERT, _CRTDBG_FILE_STDERR);
+		_CrtSetReportMode(_CRT_ERROR, _CRTDBG_MODE_FILE | _CRTDBG_MODE_DEBUG);
+		_CrtSetReportFile(_CRT_ERROR, _CRTDBG_FILE_STDERR);
+	}
+}
+
+
+/// <summary>
 /// Records which test fault the launch options asked for.
 /// </summary>
 /// <param name="mode">The name of the fault to raise.</param>
@@ -2178,12 +2305,24 @@ void Exception_Run_Immediate_Test(void)
 }
 
 
+// SDL owns the window procedure, so the test hooks it to fault inside its dispatch.
+static LRESULT CALLBACK Test_Window_Procedure(HWND window, UINT message, WPARAM wparam, LPARAM lparam, UINT_PTR, DWORD_PTR)
+{
+	if (message == WM_EXCEPTION_TEST) {
+		Exception_Wndproc_Test_Fault();
+		return(0);
+	}
+	return(DefSubclassProc(window, message, wparam, lparam));
+}
+
+
 /// <summary>
 /// Raises the requested test fault, for the faults that need a window to happen inside.
 /// </summary>
 void Exception_Run_Post_Window_Test(void)
 {
 	if (stricmp(TestMode, "wndproc") == 0) {
+		SetWindowSubclass(MainWindow, Test_Window_Procedure, 1, 0);
 		PostMessage(MainWindow, WM_EXCEPTION_TEST, 0, 0);
 
 	} else if (stricmp(TestMode, "timer") == 0) {
@@ -2202,205 +2341,60 @@ void Exception_Wndproc_Test_Fault(void)
 
 #else
 
-#include <signal.h>
-#include <unistd.h>
-#include <fcntl.h>
-#include <execinfo.h>
-#include <dlfcn.h>
-#include <cstdio>
-#include <cstring>
-#include <ctime>
-
-static char RegisteredLogFile[512] = {0};
-static char TestMode[64] = {0};
-static char AltStack[64 * 1024];
-
-bool Describe_Code_Address(void const * address, char * buffer, unsigned size)
+void Install_Exception_Handler(void)
 {
-	if (buffer == NULL || size == 0) {
-		return(false);
-	}
-	buffer[0] = '\0';
+}
 
-	Dl_info info;
-	if (dladdr(address, &info) != 0) {
-		char const * sym = info.dli_sname ? info.dli_sname : "?";
-		uintptr_t offset = (uintptr_t)address - (uintptr_t)info.dli_saddr;
-		char const * fname = info.dli_fname ? info.dli_fname : "?";
-		char const * slash = strrchr(fname, '/');
-		if (slash != NULL) {
-			fname = slash + 1;
-		}
-		snprintf(buffer, size, "%s!%s+0x%lx", fname, sym, (unsigned long)offset);
-		return(true);
+
+void Exception_Register_Log_File(char const *)
+{
+}
+
+
+bool Describe_Code_Address(void const *, char * buffer, unsigned size)
+{
+	if (buffer != NULL && size != 0) {
+		buffer[0] = '\0';
 	}
 
 	return(false);
 }
 
-static void Posix_Signal_Handler(int signum, siginfo_t * info, void * context)
+
+bool Exception_Register_Result(char const *, void const *, unsigned, unsigned)
 {
-	(void)context;
-	static volatile sig_atomic_t in_handler = 0;
-	if (in_handler) {
-		_exit(128 + signum);
-	}
-	in_handler = 1;
-
-	fflush(stdout);
-	fflush(stderr);
-
-	char const * signame = "UNKNOWN";
-	switch (signum) {
-		case SIGSEGV: signame = "SIGSEGV (Segmentation Fault)"; break;
-		case SIGBUS:  signame = "SIGBUS (Bus Error)"; break;
-		case SIGILL:  signame = "SIGILL (Illegal Instruction)"; break;
-		case SIGFPE:  signame = "SIGFPE (Floating Point Exception)"; break;
-		case SIGABRT: signame = "SIGABRT (Abort)"; break;
-		case SIGTRAP: signame = "SIGTRAP (Trace/Breakpoint Trap)"; break;
-		default:      break;
-	}
-
-	void * callstack[64];
-	int frames = backtrace(callstack, 64);
-
-	int log_fd = -1;
-	if (RegisteredLogFile[0] != '\0') {
-		log_fd = open(RegisteredLogFile, O_WRONLY | O_CREAT | O_APPEND, 0644);
-	}
-	int tmp_fd = open("/tmp/opents_crash.txt", O_WRONLY | O_CREAT | O_TRUNC, 0644);
-
-	auto write_str = [&](int fd, char const * str) {
-		if (fd >= 0 && str != NULL) {
-			size_t len = strlen(str);
-			(void)write(fd, str, len);
-		}
-	};
-
-	char header[512];
-	time_t now = time(NULL);
-	struct tm tm_buf;
-	localtime_r(&now, &tm_buf);
-	char time_str[64];
-	strftime(time_str, sizeof(time_str), "%Y-%m-%d %H:%M:%S", &tm_buf);
-
-	snprintf(header, sizeof(header),
-		"\n"
-		"======================================================================\n"
-		"CRASH CAUGHT BY OPENTS SIGNAL HANDLER\n"
-		"Time: %s\n"
-		"Signal: %d [%s]\n"
-		"Fault Address: %p\n"
-		"======================================================================\n"
-		"Stack backtrace (%d frames):\n",
-		time_str, signum, signame, info ? info->si_addr : NULL, frames);
-
-	write_str(STDERR_FILENO, header);
-	if (log_fd >= 0) write_str(log_fd, header);
-	if (tmp_fd >= 0) write_str(tmp_fd, header);
-
-	for (int i = 0; i < frames; i++) {
-		char desc[256];
-		if (Describe_Code_Address(callstack[i], desc, sizeof(desc))) {
-			char line[384];
-			snprintf(line, sizeof(line), "  [%2d] %p: %s\n", i, callstack[i], desc);
-			write_str(STDERR_FILENO, line);
-			if (log_fd >= 0) write_str(log_fd, line);
-			if (tmp_fd >= 0) write_str(tmp_fd, line);
-		} else {
-			backtrace_symbols_fd(&callstack[i], 1, STDERR_FILENO);
-			if (log_fd >= 0) backtrace_symbols_fd(&callstack[i], 1, log_fd);
-			if (tmp_fd >= 0) backtrace_symbols_fd(&callstack[i], 1, tmp_fd);
-		}
-	}
-
-	char footer[] = "======================================================================\n\n";
-	write_str(STDERR_FILENO, footer);
-	if (log_fd >= 0) {
-		write_str(log_fd, footer);
-		fsync(log_fd);
-		close(log_fd);
-	}
-	if (tmp_fd >= 0) {
-		write_str(tmp_fd, footer);
-		fsync(tmp_fd);
-		close(tmp_fd);
-	}
-
-	struct sigaction sa;
-	memset(&sa, 0, sizeof(sa));
-	sa.sa_handler = SIG_DFL;
-	sigemptyset(&sa.sa_mask);
-	sigaction(signum, &sa, NULL);
-	raise(signum);
+	return(true);
 }
 
-void Install_Exception_Handler(void)
+
+bool Replace_File(char const *, char const *, void const *, unsigned)
 {
-	static bool installed = false;
-	if (installed) {
-		return;
-	}
-	installed = true;
-
-	stack_t ss;
-	memset(&ss, 0, sizeof(ss));
-	ss.ss_sp = AltStack;
-	ss.ss_size = sizeof(AltStack);
-	ss.ss_flags = 0;
-	sigaltstack(&ss, NULL);
-
-	struct sigaction sa;
-	memset(&sa, 0, sizeof(sa));
-	sa.sa_sigaction = Posix_Signal_Handler;
-	sa.sa_flags = SA_SIGINFO | SA_ONSTACK;
-	sigemptyset(&sa.sa_mask);
-
-	sigaction(SIGSEGV, &sa, NULL);
-	sigaction(SIGBUS, &sa, NULL);
-	sigaction(SIGILL, &sa, NULL);
-	sigaction(SIGFPE, &sa, NULL);
-	sigaction(SIGABRT, &sa, NULL);
-	sigaction(SIGTRAP, &sa, NULL);
+	return(false);
 }
 
-void Exception_Register_Log_File(char const * path)
+
+void Exception_Set_Unattended(bool)
 {
-	if (path == NULL) {
-		RegisteredLogFile[0] = '\0';
-		return;
-	}
-	strncpy(RegisteredLogFile, path, sizeof(RegisteredLogFile) - 1);
-	RegisteredLogFile[sizeof(RegisteredLogFile) - 1] = '\0';
 }
 
-void Exception_Set_Test_Mode(char const * mode)
+
+void Exception_Set_Test_Mode(char const *)
 {
-	if (mode == NULL) {
-		TestMode[0] = '\0';
-		return;
-	}
-	strncpy(TestMode, mode, sizeof(TestMode) - 1);
-	TestMode[sizeof(TestMode) - 1] = '\0';
 }
+
 
 void Exception_Run_Immediate_Test(void)
 {
-	if (strcmp(TestMode, "immediate") == 0) {
-		*(volatile int *)16 = 1;
-	}
 }
+
 
 void Exception_Run_Post_Window_Test(void)
 {
-	if (strcmp(TestMode, "postwindow") == 0) {
-		*(volatile int *)16 = 1;
-	}
 }
+
 
 void Exception_Wndproc_Test_Fault(void)
 {
-	*(volatile int *)16 = 1;
 }
 
 #endif

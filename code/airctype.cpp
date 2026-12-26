@@ -45,7 +45,6 @@
  *   AircraftTypeClass::operator new -- Allocates an aircraft type object from special pool.   *
  * - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
 
-#define INCLUDE_COM
 #include "always.h"
 
 #include "airctype.h"
@@ -87,6 +86,8 @@ AircraftTypeClass::AircraftTypeClass(char const * ininame) :
 	IsRotorEquipped(false),
 	IsRotorCustom(false),
 	IsCarryall(false),
+	Salvo(-1),
+	AttackController(ATTACKCTRL_AUTO),
 	HeapID(AIRCRAFT_NONE)
 {
 	Create_ID();
@@ -273,6 +274,8 @@ bool AircraftTypeClass::Read_INI(CCINIClass const & ini)
 		IsCarryall = ini.Get_Bool(Name(), "Carryall", IsCarryall);
 		IsRotorEquipped = ArtINI.Get_Bool(Graphic_Name(), "Rotors", IsRotorEquipped);
 		IsRotorCustom = ArtINI.Get_Bool(Graphic_Name(), "CustomRotor", IsRotorCustom);
+		Salvo = ini.Get_Int(Name(), "Salvo", Salvo);
+		AttackController = ini.Get_AttackControllerType(Name(), "AttackController", AttackController);
 		return(true);
 	}
 	return(false);
@@ -290,10 +293,13 @@ void AircraftTypeClass::Compute_CRC(CRCEngine & crc) const
 {
 	BASECLASS::Compute_CRC(crc);
 
+	crc(HeapID);
+	crc(IsCarryall);
 	crc(IsRotorEquipped);
 	crc(IsRotorCustom);
 	crc(IsLandable);
-	crc(HeapID);
+	crc(Salvo);
+	crc(AttackController);
 }
 
 
@@ -324,21 +330,14 @@ void AircraftTypeClass::Serialize(SaveStreamClass & stream)
 	stream.Serialize(IsRotorEquipped);
 	stream.Serialize(IsRotorCustom);
 	stream.Serialize(IsLandable);
+	stream.Serialize(Salvo);
+	stream.Serialize(AttackController);
 }
 
 
-/// <summary>
-/// Fetches the class identifier of the aircraft type.
-/// The save game machinery asks each object for this identifier so that it can create an
-/// object of the right class again when the game is loaded.
-/// </summary>
-/// <param name="retval">Pointer to the identifier to fill in.</param>
-/// <returns>Returns with S_OK, or E_POINTER if there was nowhere to put the answer.</returns>
-HRESULT STDMETHODCALLTYPE AircraftTypeClass::GetClassID(CLSID * retval)
+ClassID AircraftTypeClass::Class_ID(void) const
 {
-	if (retval == NULL) return(E_POINTER);
-	*retval = CLSID_AircraftTypeClass;
-	return(S_OK);
+	return(ClassID_AircraftTypeClass);
 }
 
 
@@ -349,7 +348,7 @@ HRESULT STDMETHODCALLTYPE AircraftTypeClass::GetClassID(CLSID * retval)
 /// aircraft type heap and filled in later.
 /// </summary>
 /// <param name="name">The INI name of the aircraft type to look for.</param>
-/// <returns>Returns with a pointer to the aircraft type. This will never be NULL.</returns>
+/// <returns>Returns with a pointer to the aircraft type, or NULL for "none".</returns>
 AircraftTypeClass * AircraftTypeClass::Find_Or_Make(char const * name)
 {
 	return(TFind_Or_Make<AircraftTypeClass>(name, AircraftTypes));

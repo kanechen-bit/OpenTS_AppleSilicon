@@ -61,6 +61,7 @@
 #include "_bench.h"
 #include "_command.h"
 #include "_convert.h"
+#include "_deploymentconfig.h"
 #include "_font.h"
 #include "_keyboar.h"
 #include "_logic.h"
@@ -86,6 +87,7 @@
 #include "airctype.h"
 #include "alphashp.h"
 #include "anim.h"
+#include "audio/audioengine.h"
 #include "autosave.h"
 #include "bench.h"
 #include "blight.h"
@@ -95,26 +97,15 @@
 #include "bullettype.h"
 #include "campaign.h"
 #include "ccfile.h"
-#include "cctooltip.h"
 #include "cell.h"
 #include "chat.h"
 #include "command.h"
 #include "conquer.h"
+#include "ctrlgroup.h"
 #include "data.h"
 #include "dbgprint.h"
-#include <cstdio>
-#include <cstdarg>
-
-// TEMP DIAG (campaign picker) -- remove after bug is pinned down.
-static void Camp_Diag(char const * fmt, ...)
-{
-	FILE * f = fopen("/tmp/opents_campaign.log", "a");
-	if (!f) return;
-	va_list ap; va_start(ap, fmt); vfprintf(f, fmt, ap); va_end(ap);
-	fclose(f);
-}
+#include "deploymentconfig.h"
 #include "dialog.h"
-#include "audio/audioengine.h"
 #include "dsurface.h"
 #include "egos.h"
 #include "empulse.h"
@@ -127,23 +118,27 @@ static void Camp_Diag(char const * fmt, ...)
 #include "gamedlg.h"
 #include "getcpu.h"
 #include "globals.h"
+#include "headless.h"
 #include "houstype.h"
 #include "incdec.h"
 #include "infatype.h"
 #include "inline.h"
 #include "intro.h"
+#include "ion.h"
 #include "ionblast.h"
 #include "ipxmgr.h"
 #include "keyboard.h"
 #include "language/language.h"
 #include "laser.h"
+#include "launcher.h"
 #include "light.h"
 #include "lightcon.h"
 #include "loaddlg.h"
 #include "logic.h"
 #include "mainopt.h"
-#include "mixfile.h"
+#include "mapcapture.h"
 #include "misc.h"
+#include "mixfile.h"
 #include "mono.h"
 #include "movie.h"
 #include "mplayer.h"
@@ -153,14 +148,13 @@ static void Camp_Diag(char const * fmt, ...)
 #include "newmenu.h"
 #include "obscure.h"
 #include "opents_build.h"
+#include "options.h"
 #include "overlay.h"
 #include "overtype.h"
 #include "ovrlight.h"
 #include "ownrdraw.h"
-#include "msgroute.h"
-#include "windlg.h"
 #include "partsys.h"
-#include "pcx.h"
+#include "png.h"
 #include "queue.h"
 #include "ramfile.h"
 #include "revent.h"
@@ -172,8 +166,8 @@ static void Camp_Diag(char const * fmt, ...)
 #include "scenario.h"
 #include "scheme.h"
 #include "script.h"
+#include "sdl/sdlwindow.h"
 #include "session.h"
-#include "spawner.h"
 #include "side.h"
 #include "skirmish.h"
 #include "smudtype.h"
@@ -189,11 +183,16 @@ static void Camp_Diag(char const * fmt, ...)
 #include "trigger.h"
 #include "tube.h"
 #include "tutorial.h"
+#include "ui/screens/campaign/uicampaign.h"
+#include "ui/screens/diplomacy/uidiplomacy.h"
+#include "ui/screens/menu/uimenu.h"
+#include "ui/screens/version/uiversion.h"
+#include "ui/uienginehost.h"
 #include "uicontrol.h"
+#include "uitooltip.h"
 #include "unit.h"
 #include "unittype.h"
 #include "vein.h"
-#include "vidscale.h"
 #include "voc.h"
 #include "vox.h"
 #include "vqoption.h"
@@ -211,15 +210,11 @@ static void Camp_Diag(char const * fmt, ...)
 #include <conio.h>
 #include <ctime>
 #include <dos.h>
+#include <string>
 #include <unordered_set>
 #include <vector>
 
 extern VoxelDataStruct DropPodVoxel;
-
-struct ChooseCampaignStruct {
-	CampaignType ChosenCampaign;
-	bool ChoiceMade;
-};
 
 /**********************************************************************
 **	Optional parameter control for special options.
@@ -265,16 +260,6 @@ static CampaignType Choose_Campaign(void);
 static void Init_Threads(void);
 void Draw_Version_Text(Surface * surface);
 void Version_Dialog(void);
-
-INT_PTR CALLBACK Rules_Choice_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
-INT_PTR CALLBACK Main_Menu_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
-
-void Init_Random(void);
-
-#define ATTRACT_MODE_TIMEOUT	TIMER_MINUTE		// timeout for attract mode
-
-bool Load_Recording_Values(CCFileClass & file);
-bool Save_Recording_Values(CCFileClass & file);
 
 struct CheatEntryStruct {
 	bool * State;
@@ -422,8 +407,7 @@ int Init_Game(int , char * [])
 	Init_Threads();
 
 	/*
-	**	Read game options, so the GameSpeed is initialized when multiplayer
-	**	dialogs are invoked. (GameSpeed must be synchronized between systems.)
+	**	Read game options.
 	*/
 	DebugString("Reading Game Settings\n");
 	Options.Load_Settings();
@@ -438,7 +422,7 @@ int Init_Game(int , char * [])
 	/*
 	**	Play the startup animation.
 	*/
-	if (!Spawner_Is_Requested()) {
+	if (!Launch::Replaces_Menu()) {
 		if (Special.IsFromInstall == true) {
 			DebugString("Playing first time intro sequence.\n");
 			Play_Movie("EVA.VQA", THEME_NONE, false);
@@ -492,19 +476,19 @@ int Init_Game(int , char * [])
 		return(-1);
 	}
 
-	DebugString("Reading UI.INI\n");
-	if (!UIControls.Read_INI_File("UI.INI", true)) {
-		DebugString("UI.INI not found, using the defaults.\n");
+	DebugString("Reading %s\n", DeploymentConfig.UIFile.c_str());
+	if (!UIControls.Read_INI_File(DeploymentConfig.UIFile.c_str(), true)) {
+		DebugString("%s not found, using the defaults.\n", DeploymentConfig.UIFile.c_str());
 	}
 
 	/*
 	**
 	*/
-	DebugString("Reading SOUND.INI\n");
+	DebugString("Reading %s\n", DeploymentConfig.SoundFile.c_str());
 
 	CCINIClass voc_ini;
-	if (!Read_INI_And_Expansion(voc_ini, "SOUND.INI", "SOUND01.INI")) {
-		DebugString("Failed to read SOUND.INI or SOUND01.INI!\n");
+	if (!Read_INI_And_Expansion(voc_ini, DeploymentConfig.SoundFile.c_str(), DeploymentConfig.SoundExpansionFile.c_str())) {
+		DebugString("Failed to read %s or %s!\n", DeploymentConfig.SoundFile.c_str(), DeploymentConfig.SoundExpansionFile.c_str());
 		return(-1);
 	}
 
@@ -527,11 +511,11 @@ int Init_Game(int , char * [])
 	// A score's Side= names a side the rules declare, so the roster is built before the scores are read.
 	Prepare_Side_Roster();
 
-	DebugString("Reading THEME.INI\n");
+	DebugString("Reading %s\n", DeploymentConfig.ThemeFile.c_str());
 
 	CCINIClass theme_ini;
-	if (!Read_INI_And_Expansion(theme_ini, "THEME.INI", "THEME01.INI")) {
-		DebugString("Failed to read THEME.INI or THEME01.INI!\n");
+	if (!Read_INI_And_Expansion(theme_ini, DeploymentConfig.ThemeFile.c_str(), DeploymentConfig.ThemeExpansionFile.c_str())) {
+		DebugString("Failed to read %s or %s!\n", DeploymentConfig.ThemeFile.c_str(), DeploymentConfig.ThemeExpansionFile.c_str());
 		return(-1);
 	}
 
@@ -575,63 +559,10 @@ int Init_Game(int , char * [])
 	DebugString("Init Commands\n");
 	Init_Commands();
 
+	// The briefing and the credits draw with the owner-draw art, colors and blend masks.
+	OwnerDraw::Prepare_Resources();
+
 	DebugString("Game Init Completed.\n");
-
-	return(0);
-}
-
-
-/// <summary>
-/// Handles the messages for the rules file choice dialog.
-/// This routine lists the name of every rules file that was found, and ends the dialog
-/// with the index of the one that the player settled upon.
-/// </summary>
-/// <remarks>The dialog must be created with the vector of rules files as its parameter.</remarks>
-static INT_PTR CALLBACK Rules_Choice_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
-{
-	char buffer[128];
-
-	switch (message) {
-		case WM_INITDIALOG: {
-			Center_Window_Within_Window(window);
-
-			DynamicVectorClass<CCINIClass*> * rules;
-			rules = (DynamicVectorClass<CCINIClass*> *)lparam;
-
-			HWND list = GetDlgItem(window, IDC_RULES_LIST);
-
-			for (int index = 0; index < rules->Count(); index++) {
-				(*rules)[index]->Get_String("General", "Name", "", buffer, sizeof(buffer));
-				ListBox_AddString(list, buffer);
-			}
-			ListBox_SetCurSel(list, 0);
-		}
-		break;
-
-		case WM_HELP:
-			On_WM_HELP(lparam);
-			break;
-
-		case WM_CONTEXTMENU:
-			On_WM_CONTEXTMENU(wparam);
-			break;
-
-		case WM_MOVING:
-			return(On_WM_MOVING(window, wparam, lparam));
-
-		case WM_COMMAND:
-			switch (LOWORD(wparam)) {
-				case IDCANCEL:
-				case IDC_RULES_OK:
-					if (HIWORD(wparam) == BN_CLICKED) {
-						HWND list = GetDlgItem(window, IDC_RULES_LIST);
-						EndDialog(window, ListBox_GetCurSel(list));
-						DestroyWindow(window);
-					}
-					break;
-			}
-			break;
-	}
 
 	return(0);
 }
@@ -651,7 +582,7 @@ void Init_Campaigns(void)
 		CCINIClass * ini = new CCINIClass;
 		ini->Load(file, false);
 
-		if (stricmp(name.c_str(), "BATTLE.INI") == 0) {
+		if (stricmp(name.c_str(), DeploymentConfig.BattleFile.c_str()) == 0) {
 			found = true;
 		}
 
@@ -660,7 +591,7 @@ void Init_Campaigns(void)
 	}
 
 	if (!found) {
-		CCFileClass file("BATTLE.INI");
+		CCFileClass file(DeploymentConfig.BattleFile.c_str());
 		CCINIClass * ini = new CCINIClass;
 
 		if (ini != NULL) {
@@ -670,7 +601,7 @@ void Init_Campaigns(void)
 		}
 	}
 
-	CCFileClass file("BATTLEFS.INI");
+	CCFileClass file(DeploymentConfig.BattleExpansionFile.c_str());
 	if (file.Is_Available() == true) {
 		CCINIClass * ini = new CCINIClass;
 
@@ -736,13 +667,15 @@ void Prepare_Side_Roster(void)
 /// </summary>
 /// <param name="campaign">The campaign to be tested.</param>
 /// <returns>bool; Is the campaign available for the player to select?</returns>
-static bool Campaign_Available(CampaignClass * campaign)
+bool Campaign_Available(CampaignClass * campaign)
 {
 	if (Addon_Enabled(ADDON_ANY) == true) {
-		if (campaign->RequiredAddon == ADDON_BASE_GAME) {
+		int addon = campaign->RequiredAddon;
+		if (addon == ADDON_BASE_GAME) {
 			return(false);
 		}
-		if (Addon_Enabled((AddonType)campaign->RequiredAddon)) {
+		// Addon_Enabled takes only ADDON_ANY or a real addon, so a campaign with any other number is never listed.
+		if (addon >= ADDON_ANY && addon < ADDON_COUNT && Addon_Enabled((AddonType)addon)) {
 			return(true);
 		}
 		return(false);
@@ -757,133 +690,13 @@ static bool Campaign_Available(CampaignClass * campaign)
 
 
 /// <summary>
-/// Handles the messages for the campaign choice dialog.
-/// This routine lists the campaigns that the player is entitled to play, drives the
-/// difficulty slider, and leaves the choice where Choose_Campaign will collect it.
-/// </summary>
-static INT_PTR CALLBACK Campaign_Choice_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
-{
-	HWND item;
-	struct ChooseCampaignStruct * state;
-
-	INT_PTR rc;
-	rc = OwnerDraw::Default_Dialog_Proc(window, message, wparam, lparam);
-
-	if (rc) {
-		return(rc);
-	}
-
-	switch (message) {
-
-		case WM_INITDIALOG:
-			item = GetDlgItem(window, IDC_LIST);
-
-			if (item != NULL) {
-				DebugString("Initializing Choose_Campaign() Dialog.\n");
-				for (int index = 0; index < Campaigns.Count(); index++) {
-					CampaignClass * campaign = Campaigns[index];
-
-					if (!Campaign_Available(campaign)) {
-						DebugString("\tSkipping Campaign [%d] - %s\n", index, campaign->Description);
-						continue;
-					}
-
-					DebugString("\tAdding Campaign [%d] - %s\n", index, campaign->Description);
-					int pos = ListBox_AddString(item, campaign->Description);
-					ListBox_SetItemData(item, pos, index);
-					Camp_Diag("INIT campaign[%d] pos=%d itemdata=%d desc=%s\n", index, pos, index, campaign->Description);
-				}
-
-				ListBox_SetCurSel(item, 0);
-			}
-
-			item = GetDlgItem(window, IDC_DIFFICULTY_SLIDER);
-
-			if (item != NULL) {
-				SendMessage(item, OD_TRACKNUMBERS, 0, 0);
-				Slider_SetRange(item, 0,2);
-				Slider_SetPos(item, Options.Difficulty);
-			}
-			break;
-
-		case WM_COMMAND:
-			switch (LOWORD(wparam)) {
-				case IDOK:
-					if (HIWORD(wparam) == BN_CLICKED) {
-						state = (ChooseCampaignStruct *)GetWindowLongPtr(window, DWLP_USER);
-
-						if (state != NULL) {
-							item = GetDlgItem(window, IDC_LIST);
-
-							if (item != NULL) {
-							int pos = ListBox_GetCurSel(item);
-							state->ChosenCampaign = (CampaignType)ListBox_GetItemData(item, pos);
-							Camp_Diag("OK cursel=%d itemdata=%d chosen=%d\n", pos, (int)ListBox_GetItemData(item, pos), (int)state->ChosenCampaign);
-							state->ChoiceMade = true;
-							}
-						}
-
-						item = GetDlgItem(window, IDC_DIFFICULTY_SLIDER);
-
-						if (item != NULL) {
-							Options.Difficulty = Slider_GetPos(item);
-						}
-					}
-					break;
-
-				case IDCANCEL:
-					if (HIWORD(wparam) == BN_CLICKED) {
-						state = (ChooseCampaignStruct *)GetWindowLongPtr(window, DWLP_USER);
-
-						if (state != NULL) {
-							state->ChosenCampaign = CAMPAIGN_NONE;
-							state->ChoiceMade = true;
-						}
-					}
-
-					break;
-			}
-			break;
-
-		case WM_HSCROLL: {
-			int diff = HIWORD(wparam);
-			int stringID = 0;
-
-			if ((HWND)lparam == GetDlgItem(window, IDC_DIFFICULTY_SLIDER)) {
-				stringID = GameDifficultyNames[diff];
-				item = GetDlgItem(window, IDC_DIFFICULTY_LABEL);
-				Static_SetText(item, Fetch_String(stringID));
-			}
-			break;
-		}
-
-		default:
-			break;
-	}
-
-	return(FALSE);
-}
-
-
-/// <summary>
 /// Asks the player which campaign to play.
 /// This routine reads the campaign list first if that has not already happened, and then
 /// runs the campaign dialog until the player either commits or backs out.
 /// </summary>
 /// <returns>Returns with the campaign chosen, or CAMPAIGN_NONE if the player backed out.</returns>
-
-extern "C" void opents_test_trigger_move(void);
-extern "C" void opents_test_trigger_resize(void);
-
 static CampaignType Choose_Campaign(void)
 {
-	HWND dialog;
-	struct ChooseCampaignStruct state;
-
-	state.ChoiceMade = false;
-	state.ChosenCampaign = CAMPAIGN_NONE;
-	Camp_Diag("==== Choose_Campaign enter (Campaigns.Count=%d) ====\n", Campaigns.Count());
-
 	if (Campaigns.Count() == 0) {
 		Init_Campaigns();
 
@@ -892,278 +705,76 @@ static CampaignType Choose_Campaign(void)
 		}
 	}
 
-
-	dialog = OwnerDraw::Begin_Dialog(IDD_CAMPAIGN, Campaign_Choice_Dialog_Proc);
-
-	if (dialog != NULL) {
-		SetWindowLongPtr(dialog, DWLP_USER, (LONG_PTR) &state);
-
-		OwnerDraw::Move_Dialog(dialog, -1, (HiddenSurface->Get_Height() - 400) / 2 + 147);
-		OwnerDraw::Display_Dialog(dialog);
-
-		// Self-test: simulate the user dragging AND resizing the window while
-		// the campaign dialog is open, run the message loop, then fire a REAL
-		// routed click at the dialog's Cancel button to prove the dialog still
-		// receives input after the geometry change. A freeze would either hang
-		// Dialog_Message_Handler (observable with `sample`) or leave
-		// state.ChoiceMade false after the injected click -- the latter being
-		// the "looks frozen, clicks do nothing" symptom the user reported.
-		if (getenv("OPENTS_SELFTEST") != nullptr) {
-			FILE * hb = fopen("/tmp/opents_selftest.log", "w");
-			if (hb) { fputs("SELFTEST reached campaign dialog\n", hb); fflush(hb); fclose(hb); }
-			int iters = 0;
-			bool did_resize = false;
-			bool clicked = false;
-			int click_iter = -1;
-			/* OPENTS_HOLD leaves the dialog up after the drag so a screenshot
-			** can be taken of the composed frame. */
-			const bool hold = (getenv("OPENTS_HOLD") != nullptr);
-			const int limit = hold ? 600 : 3000;
-			while (state.ChoiceMade == false && iters < limit) {
-				// Simulate a continuous drag: keep nudging the window.
-				if ((iters % 15) == 0) opents_test_trigger_move();
-				// Grab an edge: this is the step that takes the window off 1:1
-				// with the frame, which is the condition the click mapping broke
-				// under. It has to happen BEFORE the click, not after.
-				if (iters == 150 && !did_resize) { opents_test_trigger_resize(); did_resize = true; }
-				if (OwnerDraw::Dialog_Message_Handler() == true) break;
-				Title_Screen_Restore();
-
-				/*
-				**	Click where the Cancel button is DRAWN, not where its control
-				**	rectangle is. The platform delivers a click in the window's
-				**	client pixels and the frame is scaled and letterboxed inside
-				**	that, so the point a player aims at is the button's frame
-				**	centre put back through Game_Point_To_Window. Injecting the
-				**	frame centre directly -- as this test used to -- matches the
-				**	hit test by construction and proves nothing about the
-				**	conversion. It only routes to Cancel if Route_Mouse_Message
-				**	maps the client pixel into the frame before hit-testing.
-				*/
-				if (!clicked && iters == 240 && !hold) {
-					HWND cancel = GetDlgItem(dialog, IDCANCEL);
-					if (cancel != NULL) {
-						RECT cr;
-						Get_Display_Rect(cancel, &cr);
-						POINT frame_pt;
-						frame_pt.x = (cr.left + cr.right) / 2;
-						frame_pt.y = (cr.top + cr.bottom) / 2;
-						POINT client_pt = frame_pt;
-						Game_Point_To_Window(client_pt);
-						FILE * cf = fopen("/tmp/opents_click", "w");
-						if (cf) { fprintf(cf, "%d %d\n", (int)client_pt.x, (int)client_pt.y); fflush(cf); fclose(cf); }
-						click_iter = iters;
-						clicked = true;
-						RECT cl;
-						GetClientRect(MainWindow, &cl);
-						FILE * h = fopen("/tmp/opents_selftest.log", "a");
-						if (h) {
-							fprintf(h, "SELFTEST cancel frame=(%d,%d) rect=(%d,%d)-(%d,%d); "
-							           "injected the drawn position as client=(%d,%d); "
-							           "client=%dx%d frame-mode=%dx%d\n",
-							        (int)frame_pt.x, (int)frame_pt.y, (int)cr.left, (int)cr.top,
-							        (int)cr.right, (int)cr.bottom, (int)client_pt.x, (int)client_pt.y,
-							        (int)cl.right, (int)cl.bottom, VideoModeWidth, VideoModeHeight);
-							fflush(h); fclose(h);
-						}
-					}
-				}
-
-				if ((iters % 100) == 0) {
-					FILE * h = fopen("/tmp/opents_selftest.log", "a");
-					if (h) { fprintf(h, "SELFTEST loop iter=%d choiceMade=%d\n", iters, (int)state.ChoiceMade); fflush(h); fclose(h); }
-				}
-				iters++;
-			}
-			FILE * done = fopen("/tmp/opents_selftest.log", "a");
-			if (done) { fprintf(done, "SELFTEST %s: completed %d iters choiceMade=%d (click at iter %d)\n",
-			                     state.ChoiceMade ? "PASS" : "FAIL", iters, (int)state.ChoiceMade, click_iter); fflush(done); fclose(done); }
-			if (hold) {
-				HWND s_Nest = NULL;
-				while (true) {
-					if ((iters % 10) == 0) opents_test_trigger_move();
-					if ((iters % 60) == 0) opents_test_trigger_resize();
-					/*
-				** OPENTS_MOVE walks the panel down and back while it is still
-				** live. A dialog that changes position owns the rect it used to
-				** be on until something puts the backdrop back over it, so this
-				** is the case that decides whether the panel leaves a copy of
-				** itself behind where it started.
-				*/
-				if (getenv("OPENTS_MOVE") != nullptr) {
-					static int base_y = -1;
-					if (base_y < 0 && iters >= 300) {
-						RECT d;
-						Get_Display_Rect(dialog, &d);
-						base_y = d.top;
-					}
-					if ((iters % 25) == 0 && base_y >= 0) {
-						int step = (iters / 25) % 2;
-						OwnerDraw::Move_Dialog(dialog, -1, base_y + (step ? 34 : 0));
-					}
-				}
-				if (iters == 610 && getenv("OPENTS_NEST") != nullptr) {
-						s_Nest = OwnerDraw::Begin_Dialog(IDD_CAMPAIGN, Campaign_Choice_Dialog_Proc);
-						if (s_Nest != NULL) {
-							/*
-							** Park the nested chooser where the dialog underneath it
-							** cannot cover it. A leftover copy that hides under the
-							** live panel is invisible, so a test that keeps the nested
-							** panel on top cannot tell "one panel" from "one panel
-							** plus a ghost". Offsetting it makes the ghost visible.
-							*/
-							OwnerDraw::Move_Dialog(s_Nest, 70, -70);
-							OwnerDraw::Display_Dialog(s_Nest);
-						}
-						FILE * nh = fopen("/tmp/opents_selftest.log", "a");
-						if (nh) { fprintf(nh, "SELFTEST nested a second chooser: %p\n", (void *)s_Nest); fflush(nh); fclose(nh); }
-					}
-					if (iters == 660 && s_Nest != NULL) {
-						OwnerDraw::End_Dialog(s_Nest);
-						s_Nest = NULL;
-						FILE * nh = fopen("/tmp/opents_selftest.log", "a");
-						if (nh) { fputs("SELFTEST ended the nested chooser\n", nh); fflush(nh); fclose(nh); }
-					}
-					/*
-					** OPENTS_ANIM reopens the chooser over and over, so the
-					** opening wipe can be watched from outside. It lasts under a
-					** second, which is too short to catch by waiting for it.
-					*/
-					if (getenv("OPENTS_ANIM") != nullptr) {
-						static HWND s_Anim = NULL;
-						if (s_Anim != NULL && (iters % 150) == 0) {
-							OwnerDraw::End_Dialog(s_Anim);
-							s_Anim = NULL;
-						}
-						if (s_Anim == NULL) {
-							s_Anim = OwnerDraw::Begin_Dialog(IDD_CAMPAIGN, Campaign_Choice_Dialog_Proc);
-						}
-					}
-				iters++;
-				if (OwnerDraw::Dialog_Message_Handler() == true) {
-					break;
-				}
-				/*
-				** OPENTS_NOREDRAW stops the title screen from repainting itself
-				** under the dialog. That is the real condition in a mission --
-				** the world is paused behind the options menu -- and it is the
-				** only state in which a rect the compositor forgets to put back
-				** can still be on the glass next frame.
-				*/
-				if (getenv("OPENTS_NOREDRAW") == nullptr) {
-					Title_Screen_Restore();
-				}
-				}
-			}
-			OwnerDraw::End_Dialog(dialog);
-			_exit(0);
-		}
-
-		while (state.ChoiceMade == false) {
-			if (OwnerDraw::Dialog_Message_Handler() == true) {
-				break;
-			}
-			Title_Screen_Restore();
-		}
-
-		OwnerDraw::End_Dialog(dialog);
-	}
-
-	Camp_Diag("CHOOSE returning campaign=%d\n", (int)state.ChosenCampaign);
-	Camp_Diag("CAMPAIGNS dump (count=%d):\n", Campaigns.Count());
-	for (int i = 0; i < Campaigns.Count(); i++) {
-		Camp_Diag("  [%d] Desc=%s Scenario=%s CD=%d Addon=%d\n", i,
-			Campaigns[i]->Description, Campaigns[i]->ScenarioName,
-			(int)Campaigns[i]->CDNumber, (int)Campaigns[i]->RequiredAddon);
-	}
-	return(state.ChosenCampaign);
+	std::optional<UICampaignEntry> picked = UI_Campaign_Dialog();
+	return(picked.has_value() ? (CampaignType)picked->Campaign : CAMPAIGN_NONE);
 }
 
 
 /// <summary>
 /// Loads the rules and the art control files.
-/// This routine gathers every rules file it can find and, should there be more than one,
-/// asks the player which of them to play with. It then loads the art, expansion, AI and
-/// language override files, and seeds the multiplayer defaults from the rules just read.
+/// This routine loads the configured rules file, then the art, expansion, multiplayer, AI and
+/// language override files, and seeds the multiplayer defaults from the rules just read. The
+/// addon is chosen later, so the multiplayer expansion file cannot seed them.
 /// </summary>
 /// <returns>bool; Were the rules loaded successfully?</returns>
 static bool Init_Rules(void)
 {
-	DynamicVectorClass<CCINIClass*> Rules;
+	CCINIClass * rules = new CCINIClass;
+	CCFileClass rules_file(DeploymentConfig.RulesFile.c_str());
+	rules->Load(rules_file, false);
 
-	bool found = false;
-
-	for (std::string const & name : Search_Files("RULE*.INI")) {
-		CCFileClass file(name.c_str());
-		CCINIClass * rule = new CCINIClass;
-
-		rule->Load(file, false);
-
-		if (stricmp(name.c_str(), "RULES.INI") == 0) {
-			found = true;
-			Rules.Add_Head(rule);
-		} else {
-			Rules.Add(rule);
-		}
-	}
-
-	if (!found) {
-		CCFileClass file("RULES.INI");
-		CCINIClass * rule = new CCINIClass;
-		rule->Load(file, false);
-		Rules.Add_Head(rule);
-	}
-
-	assert(Rules.Count() > 0);
-
-	if (Rules.Count() <= 0) {
-		return(false);
-	}
-
-	CCFileClass art_file("ART.INI");
+	CCFileClass art_file(DeploymentConfig.ArtFile.c_str());
 
 	if (!ArtINI.Load(art_file, false)) {
-		DebugString("Failed to load ART.INI!\n");
+		DebugString("Failed to load %s!\n", DeploymentConfig.ArtFile.c_str());
 		return(false);
 	}
 
 	CCINIClass art_ini;
-	CCFileClass art_fs_file("ARTFS.INI");
+	CCFileClass art_fs_file(DeploymentConfig.ArtExpansionFile.c_str());
 
 	if (art_fs_file.Is_Available() == true) {
 		art_ini.Load(art_fs_file, false);
 	}
 
 	if (Addon_Installed(ADDON_FIRESTORM)) {
-		CCFileClass rules_fs_file("FIRESTRM.INI");
+		CCFileClass rules_fs_file(DeploymentConfig.RulesExpansionFile.c_str());
 		if (rules_fs_file.Is_Available() == true) {
 			CCINIClass rule_fs;
 			if (!FSRuleINI.Load(rules_fs_file, false)) {
-				DebugString("Failed to load FIRESTRM.INI!\n");
+				DebugString("Failed to load %s!\n", DeploymentConfig.RulesExpansionFile.c_str());
 				return(false);
 			}
 		}
 	}
 
-	if (Rules.Count() == 1) {
-		RuleINI = Rules[0];
-	} else {
-		MouseCursor->Release_Mouse();
-		int rules_choice = DialogBoxParam(ProgramInstance, MAKEINTRESOURCE(IDD_RULES_CHOICE), MainWindow, Rules_Choice_Dialog_Proc, (LPARAM)&Rules);
-		MouseCursor->Capture_Mouse();
+	// Unlike the expansion rules above, an unreadable multiplayer file is not fatal; the game
+	// starts without that layer.
+	CCFileClass rules_mp_file(DeploymentConfig.MultiplayerRulesFile.c_str());
 
-		if (rules_choice == -1) {
-			rules_choice = 0;
+	if (rules_mp_file.Is_Available() == true) {
+		if (!MPRuleINI.Load(rules_mp_file, false)) {
+			DebugString("Failed to load %s!\n", DeploymentConfig.MultiplayerRulesFile.c_str());
 		}
-
-		RuleINI = Rules[rules_choice];
 	}
+
+	if (Addon_Installed(ADDON_FIRESTORM)) {
+		CCFileClass rules_mp_fs_file(DeploymentConfig.MultiplayerRulesExpansionFile.c_str());
+		if (rules_mp_fs_file.Is_Available() == true) {
+			if (!FSMPRuleINI.Load(rules_mp_fs_file, false)) {
+				DebugString("Failed to load %s!\n", DeploymentConfig.MultiplayerRulesExpansionFile.c_str());
+			}
+		}
+	}
+
+	RuleINI = rules;
 
 	Rule->Color_Schemes(*RuleINI);
 	Rule->Do_Movies(ArtINI);
 	Rule->Do_Movies(art_ini);
 	Rule->Audio_Visual_Rules(*RuleINI);
 	Rule->MPlayer(*RuleINI);
+	Rule->MPlayer(MPRuleINI);
 
 	Session.Options.UnitCount = Rule->MPUnitCount;
 	BuildLevel = Rule->MPBuildLevel;
@@ -1176,7 +787,7 @@ static bool Init_Rules(void)
 	Session.Options.AIPlayers = 0;
 	Session.Options.AIDifficulty = DIFF_NORMAL;
 
-	CCFileClass lang_file("LANGRULE.INI");
+	CCFileClass lang_file(DeploymentConfig.LanguageRulesFile.c_str());
 
 	if (lang_file.Is_Available() == true) {
 		CCINIClass lang_ini;
@@ -1188,21 +799,17 @@ static bool Init_Rules(void)
 		Rule->Addition(lang_ini);
 	}
 
-	for (int index = 0; index < Rules.Count(); index++) {
-		if (Rules[index] != RuleINI) {
-			delete Rules[index];
-		}
-	}
+	Rule->Set_Baseline();
 
-	CCFileClass ai_file("AI.INI");
+	CCFileClass ai_file(DeploymentConfig.AIFile.c_str());
 	AIINI.Load(ai_file, true);
 
 	if (Addon_Installed(ADDON_FIRESTORM)) {
-		CCFileClass ai_fs_file("AIFS.INI");
+		CCFileClass ai_fs_file(DeploymentConfig.AIExpansionFile.c_str());
 		if (ai_fs_file.Is_Available() == true) {
 			CCINIClass ai_fs_ini;
 			if (!FSAIINI.Load(ai_fs_file, false)) {
-				DebugString("Failed to load AIFS.INI!\n");
+				DebugString("Failed to load %s!\n", DeploymentConfig.AIExpansionFile.c_str());
 				return(false);
 			}
 		}
@@ -1235,18 +842,15 @@ bool Select_Game(bool )
 
 	static int protocol = -1;
 
-	// Self-test: drive straight into the campaign selection dialog so the
-	// window-move freeze can be reproduced without manual menu navigation.
-	if (getenv("OPENTS_SELFTEST") != nullptr) {
-		Debug_ForceScenario = true;
-	}
-
 	/// RA2 calls this here, bugfix?
 	//Theme.Play_Song(Fetch_Main_Menu_Theme());
 
 	Show_Mouse();
 
 restart:
+	// A scenario that failed to start returns here with its side's archives still searched first.
+	Prep_For_No_Side();
+
 	gameloaded = false;
 	process = true;
 
@@ -1268,6 +872,26 @@ restart:
 	PlayerAborts = false;
 	Session.ObiWan = false;
 	Session.AIOnly = false;
+
+	// Game options start from their defaults; only the launch switches are kept for the next game.
+	bool const from_install = Special.IsFromInstall;
+	Special.Init();
+	Special.IsFromInstall = from_install;
+	Special.IsInert = Debug_Inert;
+	Special.IsSpeedBuild = Debug_SpeedBuild;
+
+	// Only a launch file or a save sets these, so a menu game must not keep a loaded save's values.
+	Session.Options.CoachMode = false;
+	Session.Options.AITakeover = true;
+	Session.Options.BuildOffAlly = false;
+	Session.Options.AutoDeployMCV = false;
+	Session.Options.AttackNeutralUnits = false;
+	Session.Options.ScrapMetal = false;
+	Session.Options.SharedControl = false;
+	Session.Options.PlayMovies = false;
+
+	// A new game must not read an earlier game's copy of a scenario file with the same name.
+	Scen->SourceFile.Clear();
 #ifdef _DEBUG
 	Debug_Unshroud = false;
 #endif
@@ -1278,6 +902,8 @@ restart:
 
 	Session.ProcessTicks = 0;
 	Session.ProcessFrames = 0;
+	Session.WorstStallTicks = 0;
+	Session.PreviousWorstStallTicks = 0;
 	Session.DesiredFrameRate = 30;
 	NewMaxAheadFrame1 = 0;
 	NewMaxAheadFrame2 = 0;
@@ -1309,11 +935,15 @@ restart:
 		selection = SEL_MULTIPLAYER_GAME;
 	}
 
-
 	/*
 	**	Main menu processing; only do this if we're not in editor mode.
 	*/
 	if (!Debug_Map) {
+
+		if (Headless::Is_Active()) {
+			Headless::Run();
+			return(false);
+		}
 
 		/*
 		**	Menu selection processing loop
@@ -1321,25 +951,11 @@ restart:
 		Theme.Play_Song(Fetch_Main_Menu_Theme());
 
 		/*
-		**	If we're playing back a recording, load all pertinent values & skip
-		**	the menu loop.  Hide the now-useless mouse pointer.
-		*/
-		if (Session.Play && Session.RecordFile.Is_Available()) {
-			if (Session.RecordFile.Open(FileClass::READ)) {
-				Load_Recording_Values(Session.RecordFile);
-				process = false;
-				Theme.Stop(true);
-			} else {
-				Session.Play = false;
-			}
-		}
-
-		/*
 		 * A launch replaces the menu once. An ended match or a refusal answers false, so the
 		 * process exits and the client sees it go.
 		 */
-		if (Spawner_Is_Requested()) {
-			if (!Spawner_Prepare(gameloaded)) {
+		if (Launch::Is_Game_Requested()) {
+			if (!Launch::Prepare(gameloaded)) {
 				return(false);
 			}
 			process = false;
@@ -1355,12 +971,11 @@ restart:
 				Ipx.Shutdown();
 			}
 
-
 			if ((selection == SEL_NONE) && !Debug_ForceScenario) {
 				if (Get_New_Menu()->MixFile) {
 					selection = New_Main_Menu();
 				} else {
-					selection = Main_Menu(ATTRACT_MODE_TIMEOUT);
+					selection = Main_Menu();
 				}
 			}
 
@@ -1368,10 +983,9 @@ restart:
 				selection = SEL_CAMPAIGN_GAME;
 			}
 
-		Call_Back();
+			Call_Back();
 
-
-		switch (selection) {
+			switch (selection) {
 
 				case SEL_NEW_SCENARIO:
 					new (&Environment) EnvironmentClass;
@@ -1388,7 +1002,6 @@ restart:
 					new (&Environment) EnvironmentClass;
 
 					Scen->Campaign = Choose_Campaign();
-					Camp_Diag("SET Scen->Campaign=%d after Choose_Campaign\n", (int)Scen->Campaign);
 					if (Scen->Campaign == CAMPAIGN_NONE) {
 						process = true;
 						selection = SEL_NONE;
@@ -1415,9 +1028,11 @@ restart:
 				case SEL_LOAD_GAME:
 					if (LoadOptionsClass().Load()) {
 						Theme.Stop();
+						IonStormClass::Restart_Audio();
 						process = false;
 						gameloaded = true;
 					} else {
+						Prep_For_No_Side();
 						selection = SEL_NONE;
 					}
 
@@ -1476,47 +1091,33 @@ restart:
 						/*
 						**	Network: start a new local network game.
 						*/
-					case GAME_IPX: {
-						Cheat_Disable();
-						Session.Read_MultiPlayer_Settings();
-						Prepare_Side_Roster();
+						case GAME_IPX: {
+							Cheat_Disable();
+							Session.Read_MultiPlayer_Settings();
+							Prepare_Side_Roster();
 
-						Session.Type = GAME_IPX;
-						Session.CommProtocol = COMM_PROTOCOL_MULTI_E_COMP;
+							Session.Type = GAME_IPX;
+							Session.CommProtocol = COMM_PROTOCOL_MULTI_E_COMP;
 
-						{ FILE *lf = fopen("/tmp/opents_lan.log","a"); if (lf){fprintf(lf,"[LAN] GAME_IPX: before Configure_LAN\n");fflush(lf);fclose(lf);} }
-						Ipx.Configure_LAN();
-						{ FILE *lf = fopen("/tmp/opents_lan.log","a"); if (lf){fprintf(lf,"[LAN] GAME_IPX: after Configure_LAN\n");fflush(lf);fclose(lf);} }
+							Ipx.Configure_LAN();
 
-						/*
-						**	Init network system & remote-connect
-						*/
-						Draw_Menu_Background();
+							/*
+							**	Init network system & remote-connect
+							*/
+							Draw_Menu_Background();
 
-						{ FILE *lf = fopen("/tmp/opents_lan.log","a"); if (lf){fprintf(lf,"[LAN] GAME_IPX: before Net2Init_Network\n");fflush(lf);fclose(lf);} }
-						bool lan_init = Net2Init_Network();
-						{ FILE *lf = fopen("/tmp/opents_lan.log","a"); if (lf){fprintf(lf,"[LAN] GAME_IPX: after Net2Init_Network rc=%d\n",(int)lan_init);fflush(lf);fclose(lf);} }
-						if (lan_init) {
-							{ FILE *lf = fopen("/tmp/opents_lan.log","a"); if (lf){fprintf(lf,"[LAN] GAME_IPX: before Net2Remote_Connect\n");fflush(lf);fclose(lf);} }
-							bool lan_conn = Net2Remote_Connect();
-							{ FILE *lf = fopen("/tmp/opents_lan.log","a"); if (lf){fprintf(lf,"[LAN] GAME_IPX: after Net2Remote_Connect rc=%d\n",(int)lan_conn);fflush(lf);fclose(lf);} }
-							if (lan_conn) {
+							if (Net2Init_Network() && Net2Remote_Connect()) {
 								process = false;
 								Theme.Stop(true);
 							} else {
+								// user hit cancel, or init failed
 								Session.Type = GAME_NORMAL;
 								selection = SEL_NONE;
+
 								Ipx.Shutdown();
 							}
-						} else {
-							// user hit cancel, or init failed
-							Session.Type = GAME_NORMAL;
-							selection = SEL_NONE;
-
-							Ipx.Shutdown();
 						}
-					}
-					break;
+						break;
 					}
 					break;
 
@@ -1578,24 +1179,6 @@ restart:
 				case SEL_FAME:
 					break;
 
-				case SEL_TIMEOUT: {
-						if (Session.Attract && Session.RecordFile.Is_Available()) {
-							Session.Play = true;
-
-							if (Session.RecordFile.Open(FileClass::READ)) {
-								Load_Recording_Values(Session.RecordFile);
-								process = false;
-								Theme.Stop(true);
-							} else {
-								Session.Play = false;
-								selection = SEL_NONE;
-							}
-						} else {
-							selection = SEL_NONE;
-						}
-					}
-					break;
-
 				default:
 					break;
 			}
@@ -1613,6 +1196,8 @@ restart:
 	*/
 	Keyboard->Clear();
 	SaveManager.Reset_Multiplayer_Save_State();
+	EventClass::Reset_Announcements();
+	Session.Reset_Departures();
 
 	/*
 	**	Initialize the random number generator(s)
@@ -1638,22 +1223,26 @@ restart:
 
 		Show_Mouse();
 
+		// The random countries and colors come from the seed Init_Random set.
 		if (Session.Type != GAME_NORMAL) {
+			Draw_Player_Choices();
 			Session.PlayerHouse = (HousesType)Session.Players[0]->Player.House;
 		}
 
 		// The menu sets the difficulty pair on every path but a client launch, which chose it.
-		if (!Spawner_Is_Active()) {
+		if (!Launch::Is_Active()) {
 			Session.CampaignDifficulty = (DiffType)Options.Difficulty;
 			Session.CampaignCDifficulty = (DiffType)(DIFF_COUNT - 1 - Options.Difficulty);
 		}
 
-		Camp_Diag("PRE-START: SpawnerActive=%d Scen->Campaign=%d Scen->ScenarioName='%s' Campaigns[Scen->Campaign]->ScenarioName='%s'\n",
-			(int)Spawner_Is_Active(), (int)Scen->Campaign, Scen->ScenarioName,
-			(Scen->Campaign>=0 && Scen->Campaign<Campaigns.Count()) ? Campaigns[Scen->Campaign]->ScenarioName : "(OOB)");
-		if (Session.Type != GAME_NORMAL || Debug_ForceScenario || Session.Play || Spawner_Is_Active()) {
-			Camp_Diag("PRE-START: taking BRANCH-A (Scen->ScenarioName path)\n");
-			if (!Start_Scenario(Scen->ScenarioName, true, Spawner_Is_Active() ? Scen->Campaign : CAMPAIGN_NONE)) {
+		// A campaign from the menu plays at the player's speed setting; every other game was
+		// given its speed when it was set up.
+		if (Session.Type == GAME_NORMAL && !Launch::Is_Active()) {
+			Session.Options.GameSpeed = Options.GameSpeed;
+		}
+
+		if (Session.Type != GAME_NORMAL || Debug_ForceScenario || Launch::Is_Active()) {
+			if (!Start_Scenario(Scen->ScenarioName, true, Launch::Is_Active() ? Scen->Campaign : CAMPAIGN_NONE)) {
 				if (Debug_Map) {
 					return(false);
 				} else {
@@ -1661,7 +1250,6 @@ restart:
 				}
 			}
 		} else {
-			Camp_Diag("PRE-START: taking BRANCH-B (Campaigns[Scen->Campaign] path)\n");
 			if (!Start_Scenario(Campaigns[Scen->Campaign]->ScenarioName, true, Scen->Campaign)) {
 				if (Debug_Map) {
 					return(false);
@@ -1672,22 +1260,13 @@ restart:
 		}
 
 		// The mission read clears these, so a launch file's carried-over flags are set after it.
-		if (Spawner_Is_Active() && Session.Type == GAME_NORMAL) {
+		if (Launch::Is_Active() && Session.Type == GAME_NORMAL) {
 			for (int index = 0; index < ARRAY_SIZE(Environment.Globals); index++) {
 				Scen->Set_Global_To(index, Environment.Globals[index]);
 			}
 		}
 
-		/*
-		**	Save initialization values if we're recording this game.
-		*/
-		if (Session.Record) {
-			if (Session.RecordFile.Open(FileClass::WRITE)) {
-				Save_Recording_Values(Session.RecordFile);
-			} else {
-				Session.Record = false;
-			}
-		}
+		Launch::Scenario_Started();
 
 		if (Special.IsFromInstall == true) {
 			Show_Mouse();
@@ -1699,9 +1278,9 @@ restart:
 	DebugString("IsTGrowth = %d\n", Special.IsTGrowth);
 	DebugString("IsTSpread = %d\n", Special.IsTSpread);
 
-	if (Session.Type != GAME_NORMAL && Session.Type != GAME_SKIRMISH && !Session.Play) {
+	if (Session.Type != GAME_NORMAL && Session.Type != GAME_SKIRMISH) {
 		Session.Create_Connections();
-		Spawner_Announce_Master();
+		Launch::Announce_Master();
 		SaveManager.Multiplayer_Saves_Begin_Match(gameloaded || Session.LoadGame);
 
 		if (Session.Type == GAME_IPX) {
@@ -1766,12 +1345,6 @@ restart:
  *=============================================================================================*/
 static void Play_Intro(bool sequenced)
 {
-	// Self-test: skip the attract movies so the harness reaches the campaign
-	// dialog without waiting on the full intro sequence.
-	if (getenv("OPENTS_SELFTEST") != nullptr) {
-		return;
-	}
-
 	static VQType _counter = VQ_FIRST;
 
 	//Keyboard->Clear();
@@ -1842,7 +1415,6 @@ bool Parse_Command_Line(int argc, char * argv[])
 	//Whom = HOUSE_GOOD;
 	Special.Init();
 
-
 	Debug_Map = false;
 #ifdef _DEBUG
 	Debug_Unshroud = false;
@@ -1871,6 +1443,10 @@ bool Parse_Command_Line(int argc, char * argv[])
 		**	Print usage text only if requested.
 		*/
 		if (stricmp("/?", string) == 0 || stricmp("-?", string) == 0 || stricmp("-h", string) == 0 || stricmp("/h", string) == 0) {
+#ifdef _DEBUG
+			Debug_Enable_Console();
+#endif
+
 			/*
 			**	Unrecognized command line parameter... Display usage
 			**	and then exit.
@@ -1938,13 +1514,38 @@ bool Parse_Command_Line(int argc, char * argv[])
 			continue;
 		}
 
+		// Launch::Read_Request reads the file once every switch is parsed.
+		if (strnicmp(string, "-LAUNCH=", strlen("-LAUNCH=")) == 0) {
+			Launch::Request_File(&original[strlen("-LAUNCH=")]);
+			continue;
+		}
+
+		if (strnicmp(string, "-CAPTUREMAP=", strlen("-CAPTUREMAP=")) == 0) {
+			Launch::Note_Switch("-CAPTUREMAP=");
+			MapCapture::Request_Map(&original[strlen("-CAPTUREMAP=")]);
+			continue;
+		}
+
+		if (strnicmp(string, "-CAPTUREOUT=", strlen("-CAPTUREOUT=")) == 0) {
+			Launch::Note_Switch("-CAPTUREOUT=");
+			MapCapture::Request_Output(&original[strlen("-CAPTUREOUT=")]);
+			continue;
+		}
+
+		if (strnicmp(string, "-CAPTURE=", strlen("-CAPTURE=")) == 0) {
+			Launch::Note_Switch("-CAPTURE=");
+			MapCapture::Request_Description(&original[strlen("-CAPTURE=")]);
+			continue;
+		}
+
 		// A client asking the game to launch what SPAWN.INI describes.
 		if (stricmp(string, "-SPAWN") == 0) {
-			Spawner_Request();
+			Launch::Request_Spawn_File();
 			continue;
 		}
 
 		if (memcmp(string, "-TIME=", 6) == 0) {
+			Launch::Note_Switch("-TIME=");
 			sscanf(&string[6], "%d", &TournamentTime);
 		}
 
@@ -1960,32 +1561,18 @@ bool Parse_Command_Line(int argc, char * argv[])
 			continue;
 		}
 
-		/*
-		**	Allow "attract" mode
-		*/
-		if (strstr(string, "-ATTRACT")) {
-			Session.Attract = true;
-			continue;
-		}
-
 		if (isdigit((unsigned char)string[1])) {
 			sscanf(string, "-%dX%d", &Options.ScreenWidth, &Options.ScreenHeight);
 			continue;
 		}
 
-		/*
-		**	Set screen to 640x480 instead of 640x400
-		*/
-		if (strcmp(string, "-480") == 0) {
-			Options.ScreenHeight = 480;
+		if (stricmp(string, "-WIN") == 0) {
+			WindowedMode = true;
 			continue;
 		}
 
-		// -WIN, and the short -W the application bundle passes. Both mean windowed
-		// mode; the short form is what a launcher has room for on a command line it
-		// builds itself.
-		if (stricmp(string, "-WIN") == 0 || stricmp(string, "-W") == 0) {
-			WindowedMode = true;
+		if (stricmp(string, "-MULTIINSTANCE") == 0) {
+			Debug_MultipleInstances = true;
 			continue;
 		}
 
@@ -2005,12 +1592,20 @@ bool Parse_Command_Line(int argc, char * argv[])
 			Session.ForceDesyncFrame = atoi(string + strlen("-DESYNCTEST="));
 			continue;
 		}
+
+		// Seen in every build so that -LAUNCH= can refuse it; only a Debug build takes the seed.
+		if (strstr(string, "-SEED")) {
+			Launch::Note_Switch("-SEED");
+		}
 #ifdef _DEBUG
 		/*
 		**	Specify the random number seed (for debugging)
 		*/
 		if (strstr(string, "-SEED")) {
-			CustomSeed = (unsigned short)(atoi(string + strlen("SEED")));
+			unsigned short const seed = (unsigned short)(atoi(string + strlen("-SEED")));
+			if (seed != 0) {
+				CustomSeed = seed;
+			}
 			continue;
 		}
 #endif
@@ -2050,20 +1645,6 @@ bool Parse_Command_Line(int argc, char * argv[])
 						break;
 
 					/*
-					**	"Record" a multi-player game
-					*/
-					case 'X':
-						Session.Record = 1;
-						break;
-
-					/*
-					**	"Play Back" a multi-player game
-					*/
-					case 'Y':
-						Session.Play = 1;
-						break;
-
-					/*
 					**	Print lots of debug stuff about events & packets
 					*/
 					case 'P':
@@ -2075,8 +1656,7 @@ bool Parse_Command_Line(int argc, char * argv[])
 					 * Enable debug output to a console.
 					 */
 					case 'C':
-						Debug_Console = true;
-						Debug_Init_Console();
+						/* Argument already processed by dbgprint module. */
 						break;
 
 					/*
@@ -2087,6 +1667,9 @@ bool Parse_Command_Line(int argc, char * argv[])
 						break;
 
 					default:
+#ifdef _DEBUG
+						Debug_Enable_Console();
+#endif
 						puts(Fetch_String(TXT_INVALID));
 						return(false);
 				}
@@ -2096,7 +1679,7 @@ bool Parse_Command_Line(int argc, char * argv[])
 			continue;
 		}
 	}
-	return(true);
+	return(Launch::Read_Request());
 }
 
 
@@ -2119,25 +1702,17 @@ void Init_Random(void)
 {
 	DebugString("Init random number\n");
 	/*
-	**	Do nothing if we've loaded a multiplayer game, or we're playing back
-	**	a recording; the random number generator is initialized by loading
-	**	the game.
+	**	Do nothing if we've loaded a multiplayer game; the random number
+	**	generator is initialized by loading the game.
 	*/
 	if (Session.LoadGame) {
 		return;
 	}
 
-	if (Session.Play) {
-		Scen->RandomNumber = Seed;
-		NonCriticalRandomNumber = Seed;
-		DebugString("Seed is %08x\n", Seed);
-		return;
-	}
-
 	/*
 	**	Initialize the random number Seed.  For multiplayer, this will have been done
-	**	in the connection dialogs.  For single-player games, AND if we're not playing
-	**	back a recording, init the Seed to a random value.
+	**	in the connection dialogs.  For single-player games, init the Seed to a
+	**	random value.
 	*/
 	if (Session.Type == GAME_NORMAL || Session.Type == GAME_SKIRMISH) {
 
@@ -2180,8 +1755,8 @@ void Init_Random(void)
 		/*
 		**	Set the optional user-specified seed
 		*/
-		if (CustomSeed != 0) {
-			Seed = CustomSeed;
+		if (CustomSeed) {
+			Seed = int(*CustomSeed);
 		} else {
 			CryptRandom.Get(&Seed, sizeof(Seed));
 			Seed = GetTickCount();
@@ -2566,6 +2141,31 @@ static void Init_Patch_Mixfiles(void)
 }
 
 
+/// <summary>
+/// Reads a palette out of the mounted archives and expands it to the game's color range.
+/// </summary>
+/// <param name="palette">The palette to fill, left unchanged if the file is not there.</param>
+/// <param name="name">The palette file to read.</param>
+static void Read_Palette(PaletteClass & palette, char const * name)
+{
+	void const * data = MFCD::Retrieve(name);
+
+	if (data == NULL) {
+		DebugString("%s not found; leaving that palette unchanged.\n", name);
+		return;
+	}
+
+	memmove(&palette[0], data, sizeof(palette));
+
+	for (int index = 0; index < PaletteClass::COLOR_COUNT; index++) {
+		palette[index] = RGBClass(
+				(unsigned char)(palette[index].Get_Red()<<2),
+				(unsigned char)(palette[index].Get_Green()<<2),
+				(unsigned char)(palette[index].Get_Blue()<<2));
+	}
+}
+
+
 /***********************************************************************************************
  * Init_Bootstrap_Mixfiles -- Registers and caches any mixfiles needed for bootstrapping.      *
  *                                                                                             *
@@ -2715,10 +2315,6 @@ static bool Init_Secondary_Mixfiles(void)
 
 	DebugStringNoPrefix(" SCORES.MIX");
 
-	if (ScoresMix == NULL) {
-		return(false);
-	}
-
 	if (CCFileClass("SCORES01.MIX").Is_Available()) {
 		Scores01Mix = new MFCD("SCORES01.MIX", &FastKey);
 	}
@@ -2746,10 +2342,6 @@ static bool Init_Secondary_Mixfiles(void)
 		}
 	}
 
-	if (MoviesMix == NULL) {
-		return(false);
-	}
-
 	return(true);
 }
 
@@ -2772,8 +2364,6 @@ static bool Init_Secondary_Mixfiles(void)
  *=============================================================================================*/
 static bool Bootstrap(void)
 {
-	int index;
-
 	/*
 	**	Process the message loop until we are in focus. We need to be in focus to read pixels from
 	**	the screen.
@@ -2822,39 +2412,18 @@ static bool Bootstrap(void)
 	/*
 	 * House specific scheme palette initialization.
 	 */
-	memmove((unsigned char *)&SchemePalette[0], (void *)MFCD::Retrieve("UNITSNO.PAL"), sizeof(SchemePalette));
-
-	for (index = 0; index < 256; index++) {
-		SchemePalette[index] = RGBClass(
-				(unsigned char)(SchemePalette[index].Get_Red()<<2),
-				(unsigned char)(SchemePalette[index].Get_Green()<<2),
-				(unsigned char)(SchemePalette[index].Get_Blue()<<2));
-	}
+	Read_Palette(SchemePalette, DeploymentConfig.SchemePaletteFile.c_str());
 
 	/*
 	**	Default palette initialization.
 	*/
-	memmove((unsigned char *)&GamePalette[0], (void *)MFCD::Retrieve("TEMPERAT.PAL"), sizeof(GamePalette));
-
-	for (index = 0; index < 256; index++) {
-		GamePalette[index] = RGBClass(
-				(unsigned char)(GamePalette[index].Get_Red()<<2),
-				(unsigned char)(GamePalette[index].Get_Green()<<2),
-				(unsigned char)(GamePalette[index].Get_Blue()<<2));
-	}
+	Read_Palette(GamePalette, DeploymentConfig.GamePaletteFile.c_str());
 
 	OriginalPalette = GamePalette;
 	CCPalette = GamePalette;
 	WhitePalette[0] = BlackPalette[0];
 
-	memmove((unsigned char *)&WaypointPalette[0], (void *)MFCD::Retrieve("WAYPOINT.PAL"), sizeof(WaypointPalette));
-
-	for (index = 0; index < 256; index++) {
-		WaypointPalette[index] = RGBClass(
-				(unsigned char)(WaypointPalette[index].Get_Red()<<2),
-				(unsigned char)(WaypointPalette[index].Get_Green()<<2),
-				(unsigned char)(WaypointPalette[index].Get_Blue()<<2));
-	}
+	Read_Palette(WaypointPalette, "WAYPOINT.PAL");
 
 	/*
 	 * Voxel system initialization.
@@ -2880,54 +2449,21 @@ static bool Bootstrap(void)
 	 */
 	TerrainDrawer = new ConvertClass(GamePalette, GamePalette, *VisibleSurface, NUM_INTENSITY_LEVELS);
 
-	PaletteClass pal;
+	PaletteClass pal = BlackPalette;
 
-	memmove((unsigned char *)&pal[0], (void *)MFCD::Retrieve("ANIM.PAL"), sizeof(pal));
-	for (index = 0; index < 256; index++) {
-		pal[index] = RGBClass(
-				(unsigned char)(pal[index].Get_Red()<<2),
-				(unsigned char)(pal[index].Get_Green()<<2),
-				(unsigned char)(pal[index].Get_Blue()<<2));
-	}
-
+	Read_Palette(pal, "ANIM.PAL");
 	AnimDrawer = new ConvertClass(pal, GamePalette, *VisibleSurface, NUM_INTENSITY_LEVELS);
 
-	memmove((unsigned char *)&pal[0], (void *)MFCD::Retrieve("PALETTE.PAL"), sizeof(pal));
-	for (index = 0; index < 256; index++) {
-		pal[index] = RGBClass(
-				(unsigned char)(pal[index].Get_Red()<<2),
-				(unsigned char)(pal[index].Get_Green()<<2),
-				(unsigned char)(pal[index].Get_Blue()<<2));
-	}
-
+	Read_Palette(pal, "PALETTE.PAL");
 	NormalDrawer = new ConvertClass(pal, GamePalette, *VisibleSurface, NUM_INTENSITY_LEVELS);
 
-	memmove((unsigned char *)&pal[0], (void *)MFCD::Retrieve("UNITSNO.PAL"), sizeof(pal));
-	for (index = 0; index < 256; index++) {
-		pal[index] = RGBClass(
-				(unsigned char)(pal[index].Get_Red()<<2),
-				(unsigned char)(pal[index].Get_Green()<<2),
-				(unsigned char)(pal[index].Get_Blue()<<2));
-	}
-
+	Read_Palette(pal, DeploymentConfig.SchemePaletteFile.c_str());
 	VoxelDrawer = new ConvertClass(pal, GamePalette, *VisibleSurface, NUM_INTENSITY_LEVELS);
 
-	memmove((unsigned char *)&pal[0], (void *)MFCD::Retrieve("CAMEO.PAL"), sizeof(pal));
-	for (index = 0; index < 256; index++) {
-		pal[index] = RGBClass(
-				(unsigned char)(pal[index].Get_Red()<<2),
-				(unsigned char)(pal[index].Get_Green()<<2),
-				(unsigned char)(pal[index].Get_Blue()<<2));
-	}
+	Read_Palette(pal, "CAMEO.PAL");
 	CameoDrawer = new ConvertClass(pal, GamePalette, *VisibleSurface, NUM_INTENSITY_LEVELS);
 
-	memmove((unsigned char *)&pal[0], (void *)MFCD::Retrieve("MOUSEPAL.PAL"), sizeof(pal));
-	for (index = 0; index < 256; index++) {
-		pal[index] = RGBClass(
-				(unsigned char)(pal[index].Get_Red()<<2),
-				(unsigned char)(pal[index].Get_Green()<<2),
-				(unsigned char)(pal[index].Get_Blue()<<2));
-	}
+	Read_Palette(pal, "MOUSEPAL.PAL");
 	MouseDrawer = new ConvertClass(pal, GamePalette, *VisibleSurface);
 
 	TiberiumDrawer = VoxelDrawer;
@@ -3027,7 +2563,7 @@ static bool Init_Bulk_Data(void)
 	**	Fetch the tutorial message data.
 	*/
 	INIClass ini;
-	CCFileClass file("TUTORIAL.INI");
+	CCFileClass file(DeploymentConfig.TutorialFile.c_str());
 	ini.Load(file);
 	TutorialText.Read_Base(ini);
 
@@ -3067,80 +2603,6 @@ static void Init_Keys(void)
 	DebugString("Init_Keys - Init slow key\n");
 	SlowKey = ini.Get_PKey(false);
 #endif
-}
-
-
-/***************************************************************************
- * Save_Recording_Values -- Saves multiplayer-specific values              *
- *                                                                         *
- * This routine saves multiplayer values that need to be restored for a    *
- * save game.  In addition to saving the random # seed for this scenario,  *
- * it saves the contents of the actual random number generator; this       *
- * ensures that the random # sequencer will pick up where it left off when *
- * the game was saved.                                                     *
- * This routine also saves the header for a Recording file, so it must     *
- * save some data not needed specifically by a save-game file (ie Seed).   *
- *                                                                         *
- * INPUT:                                                                  *
- *      file      file to save to                                          *
- *                                                                         *
- * OUTPUT:                                                                 *
- *      true = success, false = failure                                    *
- *                                                                         *
- * WARNINGS:                                                               *
- *      none.                                                              *
- *                                                                         *
- * HISTORY:                                                                *
- *   09/28/1995 BRR : Created.                                             *
- *=========================================================================*/
-bool Save_Recording_Values(CCFileClass & file)
-{
-	//Session.Save(file);
-	DebugString("Saving recording values for scenario : %s\n", Scen->ScenarioName);
-	file.Write(&BuildLevel, sizeof(BuildLevel));
-#if defined(_DEBUG)
-	file.Write(&Debug_Unshroud, sizeof(Debug_Unshroud));
-#endif
-	file.Write(&Seed, sizeof(Seed));
-	file.Write(&Scen->Scenario, sizeof(Scen->Scenario));
-	file.Write(Scen->ScenarioName, sizeof(Scen->ScenarioName));
-	file.Write(&Whom, sizeof(Whom));
-	file.Write(&Special, sizeof(SpecialClass));
-	file.Write(&Options, sizeof(OptionsClass));
-	return(true);
-}
-
-
-/***************************************************************************
- * Load_Recording_Values -- Loads multiplayer-specific values              *
- *                                                                         *
- * INPUT:                                                                  *
- *      file         file to load from                                     *
- *                                                                         *
- * OUTPUT:                                                                 *
- *      true = success, false = failure                                    *
- *                                                                         *
- * WARNINGS:                                                               *
- *      none.                                                              *
- *                                                                         *
- * HISTORY:                                                                *
- *   09/28/1995 BRR : Created.                                             *
- *=========================================================================*/
-bool Load_Recording_Values(CCFileClass & file)
-{
-	//Session.Load(file);
-	file.Read(&BuildLevel, sizeof(BuildLevel));
-#if defined(_DEBUG)
-	file.Read(&Debug_Unshroud, sizeof(Debug_Unshroud));
-#endif
-	file.Read(&Seed, sizeof(Seed));
-	file.Read(&Scen->Scenario, sizeof(Scen->Scenario));
-	file.Read(Scen->ScenarioName, sizeof(Scen->ScenarioName));
-	file.Read(&Whom, sizeof(Whom));
-	file.Read(&Special, sizeof(SpecialClass));
-	file.Read(&Options, sizeof(OptionsClass));
-	DebugString("Loaded recording values for scenario : %s\n", Scen->ScenarioName);
-	return(true);
 }
 
 
@@ -3219,104 +2681,42 @@ bool Cheat_Key_Process(char chr)
 
 
 /// <summary>
-/// Handles the messages for the version information dialog.
-/// This routine fills the list box with the game's title, its version numbers, the build
-/// stamp, and a description of the processor it finds itself running upon. It is the
-/// first thing to ask for when a player reports a problem.
-/// </summary>
-INT_PTR CALLBACK Version_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
-{
-	HWND handle;
-	int *res;
-	char buffer[256];
-
-	INT_PTR rc = OwnerDraw::Default_Dialog_Proc(window, message, wparam, lparam);
-
-	if (rc) {
-		return(rc);
-	}
-
-	res = (int *)GetWindowLongPtr(window, DWLP_USER);
-
-	switch (message) {
-		case WM_INITDIALOG:
-			handle = GetDlgItem(window, IDC_VERSION_INFO);
-
-			if (Addon_Installed(ADDON_FIRESTORM) == true) {
-				strcpy(buffer, Fetch_String(TXT_SHORT_TITLE));
-				strcat(buffer, ": ");
-				strcat(buffer, Get_Addon_Title(ADDON_FIRESTORM));
-				ListBox_AddString(handle, buffer);
-			} else {
-				ListBox_AddString(handle, Fetch_String(TXT_SHORT_TITLE));
-			}
-
-			sprintf(buffer, "Version %s", Version_Name());
-			ListBox_AddString(handle, buffer);
-
-			sprintf(buffer, "Internal Version %s", VerNum.Version_Name());
-			ListBox_AddString(handle, buffer);
-
-#ifdef _DEBUG
-			sprintf(buffer, "Debug Build: %s - %s", OPENTS_BUILD_DESCRIPTION, OPENTS_COMMIT_DATE);
-#else
-			sprintf(buffer, "Release Build: %s - %s", OPENTS_BUILD_DESCRIPTION, OPENTS_COMMIT_DATE);
-#endif
-			ListBox_AddString(handle, buffer);
-
-			// The braces keep the 'case' label from jumping over these initializations.
-			{
-				int cpu_type = 5;
-				char vendor[32];
-				vendor[0] = '\0';
-				Get_CPU_Type(cpu_type, vendor, sizeof(vendor) - 1);
-
-				sprintf(buffer, "CPU vendor: %s", vendor);
-			ListBox_AddString(handle, buffer);
-			}
-
-			Get_Language_Version(buffer);
-			ListBox_AddString(handle, buffer);
-			break;
-
-		case WM_COMMAND:
-			switch (LOWORD(wparam)) {
-				case IDCANCEL:
-				case IDOK:
-					*res = LOWORD(wparam);
-					break;
-			}
-			break;
-	}
-
-	return(FALSE);
-}
-
-
-/// <summary>
-/// Displays the version information dialog.
-/// This routine does not return until the player dismisses the dialog, and keeps the
-/// title screen alive behind it while it waits.
+/// Shows the version information and returns once the player closes it.
 /// </summary>
 void Version_Dialog(void)
 {
-	HWND dialog;
-	int res = 0;
+	UI_Version_Dialog();
+}
 
-	dialog = OwnerDraw::Begin_Dialog(IDD_VERSION, Version_Dialog_Proc);
 
-	if (dialog != NULL) {
-		SetWindowLongPtr(dialog, DWLP_USER, (LONG_PTR)&res);
-		OwnerDraw::Display_Dialog(dialog);
+static int MainMenuKeyResult = SEL_NONE;
 
-		while (res == 0) {
-			if (OwnerDraw::Dialog_Message_Handler() == true) {
-				break;
-			}
-			Title_Screen_Restore();
-		}
-		OwnerDraw::End_Dialog(dialog);
+
+static bool Main_Menu_Keys(void)
+{
+	if (!Keyboard->Check()) {
+		return(false);
 	}
+
+	KeyNumType input = Keyboard->Get();
+	switch ((unsigned int)input) {
+		case (KN_V | KN_CTRL_BIT):
+			Version_Dialog();
+			break;
+
+		case VK_C | KN_CTRL_BIT | KN_ALT_BIT:
+			MainMenuKeyResult = SEL_VIEW_CREDITS;
+			return(true);
+
+		default:
+			if ((input & KN_RLSE_BIT) == 0 && Cheat_Key_Process((char)input) == true) {
+				Sound_Effect(Rule->OptionsChanged);
+				Title_Screen_Restore(true);
+			}
+			break;
+	}
+
+	return(false);
 }
 
 
@@ -3327,7 +2727,7 @@ void Version_Dialog(void)
  *      none.                                                              *
  *                                                                         *
  * OUTPUT:                                                                 *
- *      index of item selected, -1 if time out                             *
+ *      index of item selected                                             *
  *                                                                         *
  * WARNINGS:                                                               *
  *      none.                                                              *
@@ -3335,142 +2735,38 @@ void Version_Dialog(void)
  * HISTORY:                                                                *
  *   05/17/1995 BRR : Created.                                             *
  *=========================================================================*/
-int Main_Menu(unsigned int timeout)
+int Main_Menu(void)
 {
-	HWND dialog;
 	int retval = SEL_NONE;
 
-	timeout = 0;
+	MainMenuKeyResult = SEL_NONE;
 
-	dialog = OwnerDraw::Begin_Dialog(IDD_MAIN_MENU, Main_Menu_Dialog_Proc);
-	assert(dialog != NULL);
+	UIMenuState menu;
+	menu.Kind = UI_MENU_MAIN;
+	menu.Items.push_back(UIMenuItemType{"New Campaign", SEL_CAMPAIGN_GAME, true});
+	menu.Items.push_back(UIMenuItemType{"Load Mission", SEL_LOAD_GAME, LoadOptionsClass().Files_Present()});
+	menu.Items.push_back(UIMenuItemType{"Multiplayer Game", SEL_MULTIPLAYER_GAME, true});
+	menu.Items.push_back(UIMenuItemType{"Intro / Sneak Peek", SEL_INTRO, true});
+	menu.Items.push_back(UIMenuItemType{"Options", SEL_OPTIONS, true});
+	menu.Items.push_back(UIMenuItemType{"Exit Game", SEL_EXIT, true});
+	UI_Menu_Place(menu);
 
-	if (dialog != NULL) {
-		SetWindowLongPtr(dialog, DWLP_USER, (LONG_PTR)&retval);
-		char *menu = Get_New_Menu()->Background;
-		Load_Title_Screen(menu, HiddenSurface, &CCPalette);
-		Draw_Version_Text(HiddenSurface);
-		Update_Visible_Surface();
-		OwnerDraw::Move_Dialog(dialog, -1, (HiddenSurface->Get_Height() - 400) / 2 + 147);
-		OwnerDraw::Display_Dialog(dialog);
+	char * background = Get_New_Menu()->Background;
+	Load_Title_Screen(background, HiddenSurface, &CCPalette);
+	Draw_Version_Text(HiddenSurface);
+	Update_Visible_Surface();
 
-
-		SetFocus(MainWindow);
-
-		do {
-			if (OwnerDraw::Dialog_Message_Handler() == true) {
-				retval = SEL_EXIT;
-			}
-
-			Title_Screen_Restore();
-
-			if (Keyboard->Check()) {
-				KeyNumType input = Keyboard->Get();
-
-				switch ((unsigned int)input) {
-					case (KN_V | KN_CTRL_BIT):
-						ShowWindow(dialog, SW_HIDE);
-						UpdateWindow(MainWindow);
-						Version_Dialog();
-						ShowWindow(dialog, SW_SHOW);
-						UpdateWindow(dialog);
-						SetFocus(MainWindow);
-						break;
-
-					case VK_C | KN_CTRL_BIT | KN_ALT_BIT:
-						retval = SEL_VIEW_CREDITS;
-						break;
-
-					default:
-						if ((input & KN_RLSE_BIT) == 0) {
-							if (Cheat_Key_Process((char)input) == true) {
-								Sound_Effect(Rule->OptionsChanged);
-								Title_Screen_Restore(true);
-							}
-						}
-						break;
-				}
-			}
-		}
-		while (retval == SEL_NONE);
-
-		OwnerDraw::End_Dialog(dialog);
-
-		/*
-		 * Seed cryptographic random number generator.
-		 */
-		SYSTEMTIME t;
-		GetSystemTime(&t);
-		CryptRandom.Seed_Byte(t.wMilliseconds);
-	} else {
-		retval = SEL_EXIT;
+	retval = UI_Menu_Dialog(menu, SEL_NONE, Main_Menu_Keys);
+	if (retval == SEL_NONE) {
+		retval = (MainMenuKeyResult != SEL_NONE) ? MainMenuKeyResult : SEL_EXIT;
 	}
 
-	SetFocus(MainWindow);
+	SYSTEMTIME stamp;
+	GetSystemTime(&stamp);
+	CryptRandom.Seed_Byte(stamp.wMilliseconds);
+
+	Main_Window_Take_Focus();
 	return(retval);
-}
-
-
-/// <summary>
-/// Handles the messages for the main menu dialog.
-/// This routine records the button the player pressed into the result that Main_Menu is
-/// waiting upon, and greys out the load button when there is nothing to load.
-/// </summary>
-INT_PTR CALLBACK Main_Menu_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
-{
-	int * res;
-
-	INT_PTR rc = OwnerDraw::Default_Dialog_Proc(window, message, wparam, lparam);
-	if (rc) {
-		return(rc);
-	}
-
-	res = (int *) GetWindowLongPtr(window, DWLP_USER);
-
-	switch (message) {
-		case WM_INITDIALOG: {
-			HWND control = GetDlgItem(window, IDC_LOAD_MISSION);
-			if (control) {
-				if (LoadOptionsClass().Files_Present() == true) {
-					EnableWindow(control, TRUE);
-					return(FALSE);
-				}
-				EnableWindow(control, FALSE);
-			}
-		}
-		break;
-
-		case WM_COMMAND: {
-			switch (LOWORD(wparam)) {
-				case IDC_OPTIONS:
-					*res = SEL_OPTIONS;
-					break;
-
-				case IDC_EXIT_GAME:
-					*res = SEL_EXIT;
-					break;
-
-				case IDC_INTRO:
-					*res = SEL_INTRO;
-					break;
-
-				case IDC_NEWCAMPAIGN:
-					*res = SEL_CAMPAIGN_GAME;
-					break;
-
-				case IDC_MULTIPLAYER_GAME:
-					*res = SEL_MULTIPLAYER_GAME;
-					break;
-
-				case IDC_LOAD_MISSION:
-					*res = SEL_LOAD_GAME;
-					break;
-			}
-		}
-		break;
-	}
-
-	return(false);
 }
 
 
@@ -3537,14 +2833,24 @@ void Draw_Version_Text(Surface * surface)
 }
 
 
-static char _cmd_buffer[128];
+// A team command builds its names from its number. Each instance keeps its own copies,
+// because one shared buffer cannot answer two of these accessors at once.
+static char const * Team_Command_String(std::string & cache, char const * format, int team)
+{
+	if (cache.empty()) {
+		char buffer[128];
+		snprintf(buffer, sizeof(buffer), format, team);
+		cache = buffer;
+	}
+	return(cache.c_str());
+}
 
 
 static void Select_Team_Members(int team)
 {
 	for (int i = 0; i < Technos.Count(); i++) {
 		TechnoClass * obj = Technos[i];
-		if (obj && !obj->IsInLimbo && obj->Group == team - 1 && obj->House->Is_Player_Control()) {
+		if (obj && !obj->IsInLimbo && ControlGroups.Group_Of(obj) == team - 1 && obj->House->Is_Player_Commanded()) {
 			if (!obj->IsSelected) {
 				obj->Select();
 				AllowVoice = false;
@@ -3558,12 +2864,12 @@ static void Assign_Selection_To_Team(int team)
 {
 	for (int i = 0; i < Technos.Count(); i++) {
 		TechnoClass * obj = Technos[i];
-		if (obj && !obj->IsInLimbo && obj->House->Is_Player_Control()) {
-			if (obj->Group == team - 1) {
-				obj->Group = -1;
+		if (obj && !obj->IsInLimbo && obj->House->Is_Player_Commanded()) {
+			if (ControlGroups.Group_Of(obj) == team - 1) {
+				ControlGroups.Remove(obj);
 			}
 			if (obj->IsSelected) {
-				obj->Group = team - 1;
+				ControlGroups.Assign(obj, team - 1);
 			}
 		}
 	}
@@ -3575,28 +2881,29 @@ class CreateTeamCommandClass : public CommandClass
 	public:
 		CreateTeamCommandClass(int team) : Team(team) {}
 
-		virtual char const * Get_Unique_Name(void) const {
-			sprintf(_cmd_buffer, "TeamCreate_%d", Team);
-			return(_cmd_buffer);
+		virtual char const * Get_Unique_Name(void) const override {
+			return(Team_Command_String(UniqueName, "TeamCreate_%d", Team));
 		}
-		virtual char const * Get_Display_Name(void) const {
-			sprintf(_cmd_buffer, Fetch_String(TXT_CREATE_TEAM), Team);
-			return(_cmd_buffer);
+		virtual char const * Get_Display_Name(void) const override {
+			return(Team_Command_String(DisplayName, Fetch_String(TXT_CREATE_TEAM), Team));
 		}
-		virtual char const * Get_Category(void) const {
+		virtual char const * Get_Category(void) const override {
 			return(Fetch_String((TXT_TEAM)));
 		}
-		virtual char const * Get_Description(void) const {
-			sprintf(_cmd_buffer, Fetch_String(TXT_CREATE_TEAM_DESC), Team);
-			return(_cmd_buffer);
+		virtual char const * Get_Description(void) const override {
+			return(Team_Command_String(Description, Fetch_String(TXT_CREATE_TEAM_DESC), Team));
 		}
 
-		virtual void Execute(void) const {
+		virtual void Execute(void) const override {
 			Assign_Selection_To_Team(Team);
 		}
 
 	private:
 		int Team;
+
+		mutable std::string UniqueName;
+		mutable std::string DisplayName;
+		mutable std::string Description;
 };
 
 
@@ -3605,29 +2912,26 @@ class SelectTeamCommandClass : public CommandClass
 	public:
 		SelectTeamCommandClass(int team) : Team(team) {}
 
-		virtual char const * Get_Unique_Name(void) const {
-			sprintf(_cmd_buffer, "TeamSelect_%d", Team);
-			return(_cmd_buffer);
+		virtual char const * Get_Unique_Name(void) const override {
+			return(Team_Command_String(UniqueName, "TeamSelect_%d", Team));
 		}
-		virtual char const * Get_Display_Name(void) const {
-			sprintf(_cmd_buffer, Fetch_String(TXT_SELECT_TEAM), Team);
-			return(_cmd_buffer);
+		virtual char const * Get_Display_Name(void) const override {
+			return(Team_Command_String(DisplayName, Fetch_String(TXT_SELECT_TEAM), Team));
 		}
-		virtual char const * Get_Category(void) const {
+		virtual char const * Get_Category(void) const override {
 			return(Fetch_String((TXT_TEAM)));
 		}
-		virtual char const * Get_Description(void) const {
-			sprintf(_cmd_buffer, Fetch_String(TXT_SELECT_TEAM_DESC), Team);
-			return(_cmd_buffer);
+		virtual char const * Get_Description(void) const override {
+			return(Team_Command_String(Description, Fetch_String(TXT_SELECT_TEAM_DESC), Team));
 		}
 
-		virtual void Execute(void) const {
+		virtual void Execute(void) const override {
 			Map.Power_Mode_Control(0);
 			Map.Waypoint_Mode_Control(0);
 			Map.Repair_Mode_Control(0);
 			Map.Sell_Mode_Control(0);
 
-			bool already = CurrentObject.Count() > 0 && CurrentObject[0]->Is_Foot() && ((FootClass *)CurrentObject[0])->Group == (Team - 1);
+			bool already = CurrentObject.Count() > 0 && CurrentObject[0]->Is_Foot() && ControlGroups.Group_Of((FootClass *)CurrentObject[0]) == (Team - 1);
 			if (CurrentObject.Count() > 0 && !already) {
 				Unselect_All();
 			}
@@ -3652,6 +2956,10 @@ class SelectTeamCommandClass : public CommandClass
 	private:
 		int Team;
 
+		mutable std::string UniqueName;
+		mutable std::string DisplayName;
+		mutable std::string Description;
+
 		inline static int LastTeam = -1;
 		inline static int LastTick = -1;
 };
@@ -3662,23 +2970,20 @@ class AddTeamCommandClass : public CommandClass
 	public:
 		AddTeamCommandClass(int team) : Team(team) {}
 
-		virtual char const * Get_Unique_Name(void) const {
-			sprintf(_cmd_buffer, "TeamAddSelect_%d", Team);
-			return(_cmd_buffer);
+		virtual char const * Get_Unique_Name(void) const override {
+			return(Team_Command_String(UniqueName, "TeamAddSelect_%d", Team));
 		}
-		virtual char const * Get_Display_Name(void) const {
-			sprintf(_cmd_buffer, Fetch_String(TXT_ADD_SELECT_TEAM), Team);
-			return(_cmd_buffer);
+		virtual char const * Get_Display_Name(void) const override {
+			return(Team_Command_String(DisplayName, Fetch_String(TXT_ADD_SELECT_TEAM), Team));
 		}
-		virtual char const * Get_Category(void) const {
+		virtual char const * Get_Category(void) const override {
 			return(Fetch_String((TXT_TEAM)));
 		}
-		virtual char const * Get_Description(void) const {
-			sprintf(_cmd_buffer, Fetch_String(TXT_ADD_SELECT_TEAM_DESC), Team);
-			return(_cmd_buffer);
+		virtual char const * Get_Description(void) const override {
+			return(Team_Command_String(Description, Fetch_String(TXT_ADD_SELECT_TEAM_DESC), Team));
 		}
 
-		virtual void Execute(void) const {
+		virtual void Execute(void) const override {
 			Map.Power_Mode_Control(0);
 			Map.Waypoint_Mode_Control(0);
 			Map.Repair_Mode_Control(0);
@@ -3689,6 +2994,10 @@ class AddTeamCommandClass : public CommandClass
 
 	private:
 		int Team;
+
+		mutable std::string UniqueName;
+		mutable std::string DisplayName;
+		mutable std::string Description;
 };
 
 
@@ -3697,23 +3006,20 @@ class AddToTeamCommandClass : public CommandClass
 	public:
 		AddToTeamCommandClass(int team) : Team(team) {}
 
-		virtual char const * Get_Unique_Name(void) const {
-			sprintf(_cmd_buffer, "TeamAddTo_%d", Team);
-			return(_cmd_buffer);
+		virtual char const * Get_Unique_Name(void) const override {
+			return(Team_Command_String(UniqueName, "TeamAddTo_%d", Team));
 		}
-		virtual char const * Get_Display_Name(void) const {
-			sprintf(_cmd_buffer, Fetch_String(TXT_ADD_TO_TEAM), Team);
-			return(_cmd_buffer);
+		virtual char const * Get_Display_Name(void) const override {
+			return(Team_Command_String(DisplayName, Fetch_String(TXT_ADD_TO_TEAM), Team));
 		}
-		virtual char const * Get_Category(void) const {
+		virtual char const * Get_Category(void) const override {
 			return(Fetch_String((TXT_TEAM)));
 		}
-		virtual char const * Get_Description(void) const {
-			sprintf(_cmd_buffer, Fetch_String(TXT_ADD_TO_TEAM_DESC), Team);
-			return(_cmd_buffer);
+		virtual char const * Get_Description(void) const override {
+			return(Team_Command_String(Description, Fetch_String(TXT_ADD_TO_TEAM_DESC), Team));
 		}
 
-		virtual void Execute(void) const {
+		virtual void Execute(void) const override {
 			Map.Power_Mode_Control(0);
 			Map.Waypoint_Mode_Control(0);
 			Map.Repair_Mode_Control(0);
@@ -3726,6 +3032,10 @@ class AddToTeamCommandClass : public CommandClass
 
 	private:
 		int Team;
+
+		mutable std::string UniqueName;
+		mutable std::string DisplayName;
+		mutable std::string Description;
 };
 
 
@@ -3734,29 +3044,26 @@ class CenterTeamCommandClass : public CommandClass
 	public:
 		CenterTeamCommandClass(int team) : Team(team) {}
 
-		virtual char const * Get_Unique_Name(void) const {
-			sprintf(_cmd_buffer, "TeamCenter_%d", Team);
-			return(_cmd_buffer);
+		virtual char const * Get_Unique_Name(void) const override {
+			return(Team_Command_String(UniqueName, "TeamCenter_%d", Team));
 		}
-		virtual char const * Get_Display_Name(void) const {
-			sprintf(_cmd_buffer, Fetch_String(TXT_CENTER_TEAM), Team);
-			return(_cmd_buffer);
+		virtual char const * Get_Display_Name(void) const override {
+			return(Team_Command_String(DisplayName, Fetch_String(TXT_CENTER_TEAM), Team));
 		}
-		virtual char const * Get_Category(void) const {
+		virtual char const * Get_Category(void) const override {
 			return(Fetch_String((TXT_TEAM)));
 		}
-		virtual char const * Get_Description(void) const {
-			sprintf(_cmd_buffer, Fetch_String(TXT_CENTER_TEAM_DESC), Team);
-			return(_cmd_buffer);
+		virtual char const * Get_Description(void) const override {
+			return(Team_Command_String(Description, Fetch_String(TXT_CENTER_TEAM_DESC), Team));
 		}
 
-		virtual void Execute(void) const {
+		virtual void Execute(void) const override {
 			Map.Power_Mode_Control(0);
 			Map.Waypoint_Mode_Control(0);
 			Map.Repair_Mode_Control(0);
 			Map.Sell_Mode_Control(0);
 
-			if (CurrentObject.Count() && (!CurrentObject[0]->Is_Foot() || ((TechnoClass *)CurrentObject[0])->Group != Team - 1)) {
+			if (CurrentObject.Count() && (!CurrentObject[0]->Is_Foot() || ControlGroups.Group_Of((TechnoClass *)CurrentObject[0]) != Team - 1)) {
 				Unselect_All();
 			}
 
@@ -3769,26 +3076,30 @@ class CenterTeamCommandClass : public CommandClass
 
 	private:
 		int Team;
+
+		mutable std::string UniqueName;
+		mutable std::string DisplayName;
+		mutable std::string Description;
 };
 
 
 class PrevObjectCommandClass : public CommandClass
 {
 	public:
-		virtual char const * Get_Unique_Name(void) const {
+		virtual char const * Get_Unique_Name(void) const override {
 			return("PreviousObject");
 		}
-		virtual char const * Get_Display_Name(void) const {
+		virtual char const * Get_Display_Name(void) const override {
 			return(Fetch_String(TXT_PREV_OBJECT));
 		}
-		virtual char const * Get_Category(void) const {
+		virtual char const * Get_Category(void) const override {
 			return(Fetch_String((TXT_SELECTION)));
 		}
-		virtual char const * Get_Description(void) const {
+		virtual char const * Get_Description(void) const override {
 			return(Fetch_String(TXT_PREV_OBJECT_DESC));
 		}
 
-		virtual void Execute(void) const {
+		virtual void Execute(void) const override {
 			Map.Power_Mode_Control(0);
 			Map.Waypoint_Mode_Control(0);
 			Map.Repair_Mode_Control(0);
@@ -3809,20 +3120,20 @@ class PrevObjectCommandClass : public CommandClass
 class StopCommandClass : public CommandClass
 {
 	public:
-		virtual char const * Get_Unique_Name(void) const {
+		virtual char const * Get_Unique_Name(void) const override {
 			return("StopObject");
 		}
-		virtual char const * Get_Display_Name(void) const {
+		virtual char const * Get_Display_Name(void) const override {
 			return(Fetch_String(TXT_STOP_OBJECT));
 		}
-		virtual char const * Get_Category(void) const {
+		virtual char const * Get_Category(void) const override {
 			return(Fetch_String((TXT_CONTROL)));
 		}
-		virtual char const * Get_Description(void) const {
+		virtual char const * Get_Description(void) const override {
 			return(Fetch_String(TXT_STOP_OBJECT_DESC));
 		}
 
-		virtual void Execute(void) const {
+		virtual void Execute(void) const override {
 			if (CurrentObject.Count() > 0) {
 				for (int index = 0; index < CurrentObject.Count(); index++) {
 					ObjectClass const * tech = CurrentObject[index];
@@ -3840,20 +3151,20 @@ class StopCommandClass : public CommandClass
 class DeployCommandClass : public CommandClass
 {
 	public:
-		virtual char const * Get_Unique_Name(void) const {
+		virtual char const * Get_Unique_Name(void) const override {
 			return("DeployObject");
 		}
-		virtual char const * Get_Display_Name(void) const {
+		virtual char const * Get_Display_Name(void) const override {
 			return(Fetch_String(TXT_DEPLOY_OBJECT));
 		}
-		virtual char const * Get_Category(void) const {
+		virtual char const * Get_Category(void) const override {
 			return(Fetch_String((TXT_CONTROL)));
 		}
-		virtual char const * Get_Description(void) const {
+		virtual char const * Get_Description(void) const override {
 			return(Fetch_String(TXT_DEPLOY_OBJECT_DESC));
 		}
 
-		virtual void Execute(void) const {
+		virtual void Execute(void) const override {
 			if (CurrentObject.Count() > 0) {
 				bool done = false;
 				AllowVoice = true;
@@ -3880,20 +3191,20 @@ class DeployCommandClass : public CommandClass
 class GuardCommandClass : public CommandClass
 {
 	public:
-		virtual char const * Get_Unique_Name(void) const {
+		virtual char const * Get_Unique_Name(void) const override {
 			return("GuardObject");
 		}
-		virtual char const * Get_Display_Name(void) const {
+		virtual char const * Get_Display_Name(void) const override {
 			return(Fetch_String(TXT_GUARD));
 		}
-		virtual char const * Get_Category(void) const {
+		virtual char const * Get_Category(void) const override {
 			return(Fetch_String((TXT_CONTROL)));
 		}
-		virtual char const * Get_Description(void) const {
+		virtual char const * Get_Description(void) const override {
 			return(Fetch_String(TXT_GUARD_DESC));
 		}
 
-		virtual void Execute(void) const {
+		virtual void Execute(void) const override {
 			if (CurrentObject.Count() > 0) {
 				AllowVoice = true;
 				for (int index = 0; index < CurrentObject.Count(); index++) {
@@ -3928,20 +3239,20 @@ class GuardCommandClass : public CommandClass
 class ScatterCommandClass : public CommandClass
 {
 	public:
-		virtual char const * Get_Unique_Name(void) const {
+		virtual char const * Get_Unique_Name(void) const override {
 			return("ScatterObject");
 		}
-		virtual char const * Get_Display_Name(void) const {
+		virtual char const * Get_Display_Name(void) const override {
 			return(Fetch_String(TXT_SCATTER));
 		}
-		virtual char const * Get_Category(void) const {
+		virtual char const * Get_Category(void) const override {
 			return(Fetch_String((TXT_CONTROL)));
 		}
-		virtual char const * Get_Description(void) const {
+		virtual char const * Get_Description(void) const override {
 			return(Fetch_String(TXT_SCATTER_DESC));
 		}
 
-		virtual void Execute(void) const {
+		virtual void Execute(void) const override {
 			if (CurrentObject.Count() > 0) {
 				for (int index = 0; index < CurrentObject.Count(); index++) {
 					ObjectClass const * tech = CurrentObject[index];
@@ -3959,20 +3270,20 @@ class ScatterCommandClass : public CommandClass
 class CenterViewCommandClass : public CommandClass
 {
 	public:
-		virtual char const * Get_Unique_Name(void) const {
+		virtual char const * Get_Unique_Name(void) const override {
 			return("CenterView");
 		}
-		virtual char const * Get_Display_Name(void) const {
+		virtual char const * Get_Display_Name(void) const override {
 			return(Fetch_String(TXT_CENTER_VIEW));
 		}
-		virtual char const * Get_Category(void) const {
+		virtual char const * Get_Category(void) const override {
 			return(Fetch_String((TXT_SELECTION)));
 		}
-		virtual char const * Get_Description(void) const {
+		virtual char const * Get_Description(void) const override {
 			return(Fetch_String(TXT_CENTER_VIEW_DESC));
 		}
 
-		virtual void Execute(void) const {
+		virtual void Execute(void) const override {
 			if (CurrentObject.Count() > 0) {
 				Map.Center_Map();
 				Map.Flag_To_Redraw(GS_REDRAW_TACTICAL);
@@ -3984,20 +3295,20 @@ class CenterViewCommandClass : public CommandClass
 class CenterBaseCommandClass : public CommandClass
 {
 	public:
-		virtual char const * Get_Unique_Name(void) const {
+		virtual char const * Get_Unique_Name(void) const override {
 			return("CenterBase");
 		}
-		virtual char const * Get_Display_Name(void) const {
+		virtual char const * Get_Display_Name(void) const override {
 			return(Fetch_String(TXT_CENTER_BASE));
 		}
-		virtual char const * Get_Category(void) const {
+		virtual char const * Get_Category(void) const override {
 			return(Fetch_String((TXT_SELECTION)));
 		}
-		virtual char const * Get_Description(void) const {
+		virtual char const * Get_Description(void) const override {
 			return(Fetch_String(TXT_CENTER_BASE_DESC));
 		}
 
-		virtual void Execute(void) const {
+		virtual void Execute(void) const override {
 
 			Coord conyard_coord = COORD_NONE;
 			Coord any_building_coord = COORD_NONE;
@@ -4056,29 +3367,79 @@ class CenterBaseCommandClass : public CommandClass
 };
 
 
+/// <summary>
+/// Queues a change of the local player's alliance with the given house when the player may
+/// change it. The change allies an enemy, or ends an alliance on both sides.
+/// </summary>
+/// <returns>bool; Was the change queued?</returns>
+bool Request_Alliance_Toggle(HouseClass const * house)
+{
+	if (PlayerPtr == NULL || house == NULL || !PlayerPtr->Can_Change_Alliance(house)) {
+		return(false);
+	}
+	OutList.push_back(EventClass(PlayerPtr->HeapID, EventClass::ALLY, house->HeapID));
+	return(true);
+}
+
+
+/// <summary>
+/// Queues a grant of shared control to the given house, or the withdrawal of one, when the
+/// local player may grant it control.
+/// </summary>
+/// <returns>bool; Was the change queued?</returns>
+bool Request_Control_Grant_Toggle(HouseClass const * house)
+{
+	if (PlayerPtr == NULL || house == NULL || !PlayerPtr->Can_Grant_Control(house)) {
+		return(false);
+	}
+	OutList.push_back(EventClass(PlayerPtr->HeapID, EventClass::GRANT_CONTROL, house->HeapID));
+	return(true);
+}
+
+
 class AllianceCommandClass : public CommandClass
 {
 	public:
-		virtual char const * Get_Unique_Name(void) const {
+		virtual char const * Get_Unique_Name(void) const override {
 			return("ToggleAlliance");
 		}
-		virtual char const * Get_Display_Name(void) const {
+		virtual char const * Get_Display_Name(void) const override {
 			return(Fetch_String(TXT_ALLIANCE));
 		}
-		virtual char const * Get_Category(void) const {
+		virtual char const * Get_Category(void) const override {
 			return(Fetch_String((TXT_CONTROL)));
 		}
-		virtual char const * Get_Description(void) const {
+		virtual char const * Get_Description(void) const override {
 			return(Fetch_String(TXT_ALLIANCE_DESC));
 		}
 
-		virtual void Execute(void) const {
-			if (Session.Type != GAME_NORMAL && !Scen->Special.IsAllianceFixed && Session.Options.AlliesAllowed) {
-				if (CurrentObject.Count() && !PlayerPtr->IsDefeated) {
-					if (CurrentObject[0]->Owner_HouseClass() != PlayerPtr && CurrentObject[0]->Owner_HouseClass()->IsHuman) {
-						OutList.push_back(EventClass(PlayerPtr->HeapID, EventClass::ALLY, CurrentObject[0]->Owner()));
-					}
-				}
+		virtual void Execute(void) const override {
+			if (CurrentObject.Count()) {
+				Request_Alliance_Toggle(CurrentObject[0]->Owner_HouseClass());
+			}
+		}
+};
+
+
+class GrantControlCommandClass : public CommandClass
+{
+	public:
+		virtual char const * Get_Unique_Name(void) const override {
+			return("GrantControl");
+		}
+		virtual char const * Get_Display_Name(void) const override {
+			return(Fetch_String(TXT_GRANT_CONTROL));
+		}
+		virtual char const * Get_Category(void) const override {
+			return(Fetch_String((TXT_CONTROL)));
+		}
+		virtual char const * Get_Description(void) const override {
+			return(Fetch_String(TXT_GRANT_CONTROL_DESC));
+		}
+
+		virtual void Execute(void) const override {
+			if (CurrentObject.Count()) {
+				Request_Control_Grant_Toggle(CurrentObject[0]->Owner_HouseClass());
 			}
 		}
 };
@@ -4087,20 +3448,20 @@ class AllianceCommandClass : public CommandClass
 class SelectViewCommandClass : public CommandClass
 {
 	public:
-		virtual char const * Get_Unique_Name(void) const {
+		virtual char const * Get_Unique_Name(void) const override {
 			return("SelectView");
 		}
-		virtual char const * Get_Display_Name(void) const {
+		virtual char const * Get_Display_Name(void) const override {
 			return(Fetch_String(TXT_SELECT_VIEW));
 		}
-		virtual char const * Get_Category(void) const {
+		virtual char const * Get_Category(void) const override {
 			return(Fetch_String((TXT_SELECTION)));
 		}
-		virtual char const * Get_Description(void) const {
+		virtual char const * Get_Description(void) const override {
 			return(Fetch_String(TXT_SELECT_VIEW_DESC));
 		}
 
-		virtual void Execute(void) const {
+		virtual void Execute(void) const override {
 			TacticalMap->Select_These(TacticalRect);
 //			TacticalMap->Select_These(TacticalMap->Pixel_To_Coord(TacticalRect.Top_Left()), TacticalMap->Pixel_To_Coord(TacticalRect.Bottom_Right()));
 		}
@@ -4110,20 +3471,20 @@ class SelectViewCommandClass : public CommandClass
 class ToggleRepairCommandClass : public CommandClass
 {
 	public:
-		virtual char const * Get_Unique_Name(void) const {
+		virtual char const * Get_Unique_Name(void) const override {
 			return("ToggleRepair");
 		}
-		virtual char const * Get_Display_Name(void) const {
+		virtual char const * Get_Display_Name(void) const override {
 			return(Fetch_String(TXT_REPAIR_MODE));
 		}
-		virtual char const * Get_Category(void) const {
+		virtual char const * Get_Category(void) const override {
 			return(Fetch_String((TXT_INTERFACE)));
 		}
-		virtual char const * Get_Description(void) const {
+		virtual char const * Get_Description(void) const override {
 			return(Fetch_String(TXT_REPAIR_MODE_DESC));
 		}
 
-		virtual void Execute(void) const {
+		virtual void Execute(void) const override {
 			Map.Repair_Mode_Control(-1);
 		}
 };
@@ -4132,20 +3493,20 @@ class ToggleRepairCommandClass : public CommandClass
 class ToggleSellCommandClass : public CommandClass
 {
 	public:
-		virtual char const * Get_Unique_Name(void) const {
+		virtual char const * Get_Unique_Name(void) const override {
 			return("ToggleSell");
 		}
-		virtual char const * Get_Display_Name(void) const {
+		virtual char const * Get_Display_Name(void) const override {
 			return(Fetch_String(TXT_SELL_MODE));
 		}
-		virtual char const * Get_Category(void) const {
+		virtual char const * Get_Category(void) const override {
 			return(Fetch_String((TXT_INTERFACE)));
 		}
-		virtual char const * Get_Description(void) const {
+		virtual char const * Get_Description(void) const override {
 			return(Fetch_String(TXT_SELL_MODE_DESC));
 		}
 
-		virtual void Execute(void) const {
+		virtual void Execute(void) const override {
 			Map.Sell_Mode_Control(-1);
 		}
 };
@@ -4154,20 +3515,20 @@ class ToggleSellCommandClass : public CommandClass
 class TogglePowerCommandClass : public CommandClass
 {
 	public:
-		virtual char const * Get_Unique_Name(void) const {
+		virtual char const * Get_Unique_Name(void) const override {
 			return("TogglePower");
 		}
-		virtual char const * Get_Display_Name(void) const {
+		virtual char const * Get_Display_Name(void) const override {
 			return(Fetch_String(TXT_POWER_MODE));
 		}
-		virtual char const * Get_Category(void) const {
+		virtual char const * Get_Category(void) const override {
 			return(Fetch_String((TXT_INTERFACE)));
 		}
-		virtual char const * Get_Description(void) const {
+		virtual char const * Get_Description(void) const override {
 			return(Fetch_String(TXT_POWER_MODE_DESC));
 		}
 
-		virtual void Execute(void) const {
+		virtual void Execute(void) const override {
 			Map.Power_Mode_Control(-1);
 		}
 };
@@ -4176,20 +3537,20 @@ class TogglePowerCommandClass : public CommandClass
 class CenterREventCommandClass : public CommandClass
 {
 	public:
-		virtual char const * Get_Unique_Name(void) const {
+		virtual char const * Get_Unique_Name(void) const override {
 			return("CenterOnRadarEvent");
 		}
-		virtual char const * Get_Display_Name(void) const {
+		virtual char const * Get_Display_Name(void) const override {
 			return(Fetch_String(TXT_RADAR_EVENT));
 		}
-		virtual char const * Get_Category(void) const {
+		virtual char const * Get_Category(void) const override {
 			return(Fetch_String((TXT_INTERFACE)));
 		}
-		virtual char const * Get_Description(void) const {
+		virtual char const * Get_Description(void) const override {
 			return(Fetch_String(TXT_RADAR_EVENT_DESC));
 		}
 
-		virtual void Execute(void) const {
+		virtual void Execute(void) const override {
 			Cell cell = LastRadarEventCell;
 
 			if (cell != Cell(0,0)) {
@@ -4206,24 +3567,24 @@ class CenterREventCommandClass : public CommandClass
 };
 
 
-class ToggleRadarCommandClass : public CommandClass
+class DiplomacyCommandClass : public CommandClass
 {
 	public:
-		virtual char const * Get_Unique_Name(void) const {
-			return("ToggleRadar");
+		virtual char const * Get_Unique_Name(void) const override {
+			return("Diplomacy");
 		}
-		virtual char const * Get_Display_Name(void) const {
-			return(Fetch_String(TXT_RADAR_TOGGLE));
+		virtual char const * Get_Display_Name(void) const override {
+			return(Fetch_String(TXT_DIPLOMACY));
 		}
-		virtual char const * Get_Category(void) const {
+		virtual char const * Get_Category(void) const override {
 			return(Fetch_String((TXT_INTERFACE)));
 		}
-		virtual char const * Get_Description(void) const {
-			return(Fetch_String(TXT_RADAR_TOGGLE_DESC));
+		virtual char const * Get_Description(void) const override {
+			return(Fetch_String(TXT_DIPLOMACY_DESC));
 		}
 
-		virtual void Execute(void) const {
-			Map.Zoom_Mode_Control();
+		virtual void Execute(void) const override {
+			UI_Diplomacy_Toggle();
 		}
 };
 
@@ -4231,20 +3592,20 @@ class ToggleRadarCommandClass : public CommandClass
 class SidebarUpCommandClass : public CommandClass
 {
 	public:
-		virtual char const * Get_Unique_Name(void) const {
+		virtual char const * Get_Unique_Name(void) const override {
 			return("SidebarUp");
 		}
-		virtual char const * Get_Display_Name(void) const {
+		virtual char const * Get_Display_Name(void) const override {
 			return(Fetch_String(TXT_SIDEBAR_UP));
 		}
-		virtual char const * Get_Category(void) const {
+		virtual char const * Get_Category(void) const override {
 			return(Fetch_String((TXT_INTERFACE)));
 		}
-		virtual char const * Get_Description(void) const {
+		virtual char const * Get_Description(void) const override {
 			return(Fetch_String(TXT_SIDEBAR_UP_DESC));
 		}
 
-		virtual void Execute(void) const {
+		virtual void Execute(void) const override {
 			Map.SidebarClass::Scroll(true, -1);
 		}
 };
@@ -4253,20 +3614,20 @@ class SidebarUpCommandClass : public CommandClass
 class LSidebarUpCommandClass : public CommandClass
 {
 	public:
-		virtual char const * Get_Unique_Name(void) const {
+		virtual char const * Get_Unique_Name(void) const override {
 			return("LeftSidebarUp");
 		}
-		virtual char const * Get_Display_Name(void) const {
+		virtual char const * Get_Display_Name(void) const override {
 			return(Fetch_String(TXT_LSIDEBAR_UP));
 		}
-		virtual char const * Get_Category(void) const {
+		virtual char const * Get_Category(void) const override {
 			return(Fetch_String((TXT_INTERFACE)));
 		}
-		virtual char const * Get_Description(void) const {
+		virtual char const * Get_Description(void) const override {
 			return(Fetch_String(TXT_LSIDEBAR_UP_DESC));
 		}
 
-		virtual void Execute(void) const {
+		virtual void Execute(void) const override {
 			Map.SidebarClass::Scroll(true, 0);
 		}
 };
@@ -4275,20 +3636,20 @@ class LSidebarUpCommandClass : public CommandClass
 class RSidebarUpCommandClass : public CommandClass
 {
 	public:
-		virtual char const * Get_Unique_Name(void) const {
+		virtual char const * Get_Unique_Name(void) const override {
 			return("RightSidebarUp");
 		}
-		virtual char const * Get_Display_Name(void) const {
+		virtual char const * Get_Display_Name(void) const override {
 			return(Fetch_String(TXT_RSIDEBAR_UP));
 		}
-		virtual char const * Get_Category(void) const {
+		virtual char const * Get_Category(void) const override {
 			return(Fetch_String((TXT_INTERFACE)));
 		}
-		virtual char const * Get_Description(void) const {
+		virtual char const * Get_Description(void) const override {
 			return(Fetch_String(TXT_RSIDEBAR_UP_DESC));
 		}
 
-		virtual void Execute(void) const {
+		virtual void Execute(void) const override {
 			Map.SidebarClass::Scroll(true, 1);
 		}
 };
@@ -4297,20 +3658,20 @@ class RSidebarUpCommandClass : public CommandClass
 class SidebarPageUpCommandClass : public CommandClass
 {
 	public:
-		virtual char const * Get_Unique_Name(void) const {
+		virtual char const * Get_Unique_Name(void) const override {
 			return("SidebarPageUp");
 		}
-		virtual char const * Get_Display_Name(void) const {
+		virtual char const * Get_Display_Name(void) const override {
 			return(Fetch_String(TXT_SIDEBAR_PGUP));
 		}
-		virtual char const * Get_Category(void) const {
+		virtual char const * Get_Category(void) const override {
 			return(Fetch_String((TXT_INTERFACE)));
 		}
-		virtual char const * Get_Description(void) const {
+		virtual char const * Get_Description(void) const override {
 			return(Fetch_String(TXT_SIDEBAR_PGUP_DESC));
 		}
 
-		virtual void Execute(void) const {
+		virtual void Execute(void) const override {
 			Map.SidebarClass::Page(true, -1);
 		}
 };
@@ -4319,20 +3680,20 @@ class SidebarPageUpCommandClass : public CommandClass
 class LSidebarPageUpCommandClass : public CommandClass
 {
 	public:
-		virtual char const * Get_Unique_Name(void) const {
+		virtual char const * Get_Unique_Name(void) const override {
 			return("LeftSidebarPageUp");
 		}
-		virtual char const * Get_Display_Name(void) const {
+		virtual char const * Get_Display_Name(void) const override {
 			return(Fetch_String(TXT_LSIDEBAR_PGUP));
 		}
-		virtual char const * Get_Category(void) const {
+		virtual char const * Get_Category(void) const override {
 			return(Fetch_String((TXT_INTERFACE)));
 		}
-		virtual char const * Get_Description(void) const {
+		virtual char const * Get_Description(void) const override {
 			return(Fetch_String(TXT_LSIDEBAR_PGUP_DESC));
 		}
 
-		virtual void Execute(void) const {
+		virtual void Execute(void) const override {
 			Map.SidebarClass::Page(true, 0);
 		}
 };
@@ -4341,20 +3702,20 @@ class LSidebarPageUpCommandClass : public CommandClass
 class RSidebarPageUpCommandClass : public CommandClass
 {
 	public:
-		virtual char const * Get_Unique_Name(void) const {
+		virtual char const * Get_Unique_Name(void) const override {
 			return("RightSidebarPageUp");
 		}
-		virtual char const * Get_Display_Name(void) const {
+		virtual char const * Get_Display_Name(void) const override {
 			return(Fetch_String(TXT_RSIDEBAR_PGUP));
 		}
-		virtual char const * Get_Category(void) const {
+		virtual char const * Get_Category(void) const override {
 			return(Fetch_String((TXT_INTERFACE)));
 		}
-		virtual char const * Get_Description(void) const {
+		virtual char const * Get_Description(void) const override {
 			return(Fetch_String(TXT_RSIDEBAR_PGUP_DESC));
 		}
 
-		virtual void Execute(void) const {
+		virtual void Execute(void) const override {
 			Map.SidebarClass::Page(true, 1);
 		}
 };
@@ -4363,20 +3724,20 @@ class RSidebarPageUpCommandClass : public CommandClass
 class SidebarDownCommandClass : public CommandClass
 {
 	public:
-		virtual char const * Get_Unique_Name(void) const {
+		virtual char const * Get_Unique_Name(void) const override {
 			return("SidebarDown");
 		}
-		virtual char const * Get_Display_Name(void) const {
+		virtual char const * Get_Display_Name(void) const override {
 			return(Fetch_String(TXT_SIDEBAR_DOWN));
 		}
-		virtual char const * Get_Category(void) const {
+		virtual char const * Get_Category(void) const override {
 			return(Fetch_String((TXT_INTERFACE)));
 		}
-		virtual char const * Get_Description(void) const {
+		virtual char const * Get_Description(void) const override {
 			return(Fetch_String(TXT_SIDEBAR_DOWN_DESC));
 		}
 
-		virtual void Execute(void) const {
+		virtual void Execute(void) const override {
 			Map.SidebarClass::Scroll(false, -1);
 		}
 };
@@ -4385,20 +3746,20 @@ class SidebarDownCommandClass : public CommandClass
 class LSidebarDownCommandClass : public CommandClass
 {
 	public:
-		virtual char const * Get_Unique_Name(void) const {
+		virtual char const * Get_Unique_Name(void) const override {
 			return("LeftSidebarDown");
 		}
-		virtual char const * Get_Display_Name(void) const {
+		virtual char const * Get_Display_Name(void) const override {
 			return(Fetch_String(TXT_LSIDEBAR_DOWN));
 		}
-		virtual char const * Get_Category(void) const {
+		virtual char const * Get_Category(void) const override {
 			return(Fetch_String((TXT_INTERFACE)));
 		}
-		virtual char const * Get_Description(void) const {
+		virtual char const * Get_Description(void) const override {
 			return(Fetch_String(TXT_LSIDEBAR_DOWN_DESC));
 		}
 
-		virtual void Execute(void) const {
+		virtual void Execute(void) const override {
 			Map.SidebarClass::Scroll(false, 0);
 		}
 };
@@ -4407,20 +3768,20 @@ class LSidebarDownCommandClass : public CommandClass
 class RSidebarDownCommandClass : public CommandClass
 {
 	public:
-		virtual char const * Get_Unique_Name(void) const {
+		virtual char const * Get_Unique_Name(void) const override {
 			return("RightSidebarDown");
 		}
-		virtual char const * Get_Display_Name(void) const {
+		virtual char const * Get_Display_Name(void) const override {
 			return(Fetch_String(TXT_RSIDEBAR_DOWN));
 		}
-		virtual char const * Get_Category(void) const {
+		virtual char const * Get_Category(void) const override {
 			return(Fetch_String((TXT_INTERFACE)));
 		}
-		virtual char const * Get_Description(void) const {
+		virtual char const * Get_Description(void) const override {
 			return(Fetch_String(TXT_RSIDEBAR_DOWN_DESC));
 		}
 
-		virtual void Execute(void) const {
+		virtual void Execute(void) const override {
 			Map.SidebarClass::Scroll(false, 1);
 		}
 };
@@ -4429,20 +3790,20 @@ class RSidebarDownCommandClass : public CommandClass
 class SidebarPageDownCommandClass : public CommandClass
 {
 	public:
-		virtual char const * Get_Unique_Name(void) const {
+		virtual char const * Get_Unique_Name(void) const override {
 			return("SidebarPageDown");
 		}
-		virtual char const * Get_Display_Name(void) const {
+		virtual char const * Get_Display_Name(void) const override {
 			return(Fetch_String(TXT_SIDEBAR_PGDN));
 		}
-		virtual char const * Get_Category(void) const {
+		virtual char const * Get_Category(void) const override {
 			return(Fetch_String((TXT_INTERFACE)));
 		}
-		virtual char const * Get_Description(void) const {
+		virtual char const * Get_Description(void) const override {
 			return(Fetch_String(TXT_SIDEBAR_PGDN_DESC));
 		}
 
-		virtual void Execute(void) const {
+		virtual void Execute(void) const override {
 			Map.SidebarClass::Page(false, -1);
 		}
 };
@@ -4451,20 +3812,20 @@ class SidebarPageDownCommandClass : public CommandClass
 class LSidebarPageDownCommandClass : public CommandClass
 {
 	public:
-		virtual char const * Get_Unique_Name(void) const {
+		virtual char const * Get_Unique_Name(void) const override {
 			return("LeftSidebarPageDown");
 		}
-		virtual char const * Get_Display_Name(void) const {
+		virtual char const * Get_Display_Name(void) const override {
 			return(Fetch_String(TXT_LSIDEBAR_PGDN));
 		}
-		virtual char const * Get_Category(void) const {
+		virtual char const * Get_Category(void) const override {
 			return(Fetch_String((TXT_INTERFACE)));
 		}
-		virtual char const * Get_Description(void) const {
+		virtual char const * Get_Description(void) const override {
 			return(Fetch_String(TXT_LSIDEBAR_PGDN_DESC));
 		}
 
-		virtual void Execute(void) const {
+		virtual void Execute(void) const override {
 			Map.SidebarClass::Page(false, 0);
 		}
 };
@@ -4473,20 +3834,20 @@ class LSidebarPageDownCommandClass : public CommandClass
 class RSidebarPageDownCommandClass : public CommandClass
 {
 	public:
-		virtual char const * Get_Unique_Name(void) const {
+		virtual char const * Get_Unique_Name(void) const override {
 			return("RightSidebarPageDown");
 		}
-		virtual char const * Get_Display_Name(void) const {
+		virtual char const * Get_Display_Name(void) const override {
 			return(Fetch_String(TXT_RSIDEBAR_PGDN));
 		}
-		virtual char const * Get_Category(void) const {
+		virtual char const * Get_Category(void) const override {
 			return(Fetch_String((TXT_INTERFACE)));
 		}
-		virtual char const * Get_Description(void) const {
+		virtual char const * Get_Description(void) const override {
 			return(Fetch_String(TXT_RSIDEBAR_PGDN_DESC));
 		}
 
-		virtual void Execute(void) const {
+		virtual void Execute(void) const override {
 			Map.SidebarClass::Page(false, 1);
 		}
 };
@@ -4495,20 +3856,20 @@ class RSidebarPageDownCommandClass : public CommandClass
 class OptionsCommandClass : public CommandClass
 {
 	public:
-		virtual char const * Get_Unique_Name(void) const {
+		virtual char const * Get_Unique_Name(void) const override {
 			return("Options");
 		}
-		virtual char const * Get_Display_Name(void) const {
+		virtual char const * Get_Display_Name(void) const override {
 			return(Fetch_String(TXT_OPTIONS));
 		}
-		virtual char const * Get_Category(void) const {
+		virtual char const * Get_Category(void) const override {
 			return(Fetch_String((TXT_INTERFACE)));
 		}
-		virtual char const * Get_Description(void) const {
+		virtual char const * Get_Description(void) const override {
 			return(Fetch_String(TXT_OPTIONS_DESC));
 		}
 
-		virtual void Execute(void) const {
+		virtual void Execute(void) const override {
 			Queue_Options();
 		}
 };
@@ -4517,20 +3878,20 @@ class OptionsCommandClass : public CommandClass
 class ScrollNCommandClass : public CommandClass
 {
 	public:
-		virtual char const * Get_Unique_Name(void) const {
+		virtual char const * Get_Unique_Name(void) const override {
 			return("ScrollNorth");
 		}
-		virtual char const * Get_Display_Name(void) const {
+		virtual char const * Get_Display_Name(void) const override {
 			return(Fetch_String(TXT_SCROLL_N));
 		}
-		virtual char const * Get_Category(void) const {
+		virtual char const * Get_Category(void) const override {
 			return(Fetch_String((TXT_INTERFACE)));
 		}
-		virtual char const * Get_Description(void) const {
+		virtual char const * Get_Description(void) const override {
 			return(Fetch_String(TXT_SCROLL_N_DESC));
 		}
 
-		virtual void Execute(void) const {
+		virtual void Execute(void) const override {
 			int distance = 34;
 			Map.Scroll_Map(FACING_N, distance, true);
 		}
@@ -4540,20 +3901,20 @@ class ScrollNCommandClass : public CommandClass
 class ScrollSCommandClass : public CommandClass
 {
 	public:
-		virtual char const * Get_Unique_Name(void) const {
+		virtual char const * Get_Unique_Name(void) const override {
 			return("ScrollSouth");
 		}
-		virtual char const * Get_Display_Name(void) const {
+		virtual char const * Get_Display_Name(void) const override {
 			return(Fetch_String(TXT_SCROLL_S));
 		}
-		virtual char const * Get_Category(void) const {
+		virtual char const * Get_Category(void) const override {
 			return(Fetch_String((TXT_INTERFACE)));
 		}
-		virtual char const * Get_Description(void) const {
+		virtual char const * Get_Description(void) const override {
 			return(Fetch_String(TXT_SCROLL_S_DESC));
 		}
 
-		virtual void Execute(void) const {
+		virtual void Execute(void) const override {
 			int distance = 34;
 			Map.Scroll_Map(FACING_S, distance, true);
 		}
@@ -4563,20 +3924,20 @@ class ScrollSCommandClass : public CommandClass
 class ScrollECommandClass : public CommandClass
 {
 	public:
-		virtual char const * Get_Unique_Name(void) const {
+		virtual char const * Get_Unique_Name(void) const override {
 			return("ScrollEast");
 		}
-		virtual char const * Get_Display_Name(void) const {
+		virtual char const * Get_Display_Name(void) const override {
 			return(Fetch_String(TXT_SCROLL_E));
 		}
-		virtual char const * Get_Category(void) const {
+		virtual char const * Get_Category(void) const override {
 			return(Fetch_String((TXT_INTERFACE)));
 		}
-		virtual char const * Get_Description(void) const {
+		virtual char const * Get_Description(void) const override {
 			return(Fetch_String(TXT_SCROLL_E_DESC));
 		}
 
-		virtual void Execute(void) const {
+		virtual void Execute(void) const override {
 			int distance = 34;
 			Map.Scroll_Map(FACING_E, distance, true);
 		}
@@ -4586,20 +3947,20 @@ class ScrollECommandClass : public CommandClass
 class ScrollWCommandClass : public CommandClass
 {
 	public:
-		virtual char const * Get_Unique_Name(void) const {
+		virtual char const * Get_Unique_Name(void) const override {
 			return("ScrollWest");
 		}
-		virtual char const * Get_Display_Name(void) const {
+		virtual char const * Get_Display_Name(void) const override {
 			return(Fetch_String(TXT_SCROLL_W));
 		}
-		virtual char const * Get_Category(void) const {
+		virtual char const * Get_Category(void) const override {
 			return(Fetch_String((TXT_INTERFACE)));
 		}
-		virtual char const * Get_Description(void) const {
+		virtual char const * Get_Description(void) const override {
 			return(Fetch_String(TXT_SCROLL_W_DESC));
 		}
 
-		virtual void Execute(void) const {
+		virtual void Execute(void) const override {
 			int distance = 34;
 			Map.Scroll_Map(FACING_W, distance, true);
 		}
@@ -4609,20 +3970,20 @@ class ScrollWCommandClass : public CommandClass
 class ScrollNECommandClass : public CommandClass
 {
 	public:
-		virtual char const * Get_Unique_Name(void) const {
+		virtual char const * Get_Unique_Name(void) const override {
 			return("ScrollNorthEast");
 		}
-		virtual char const * Get_Display_Name(void) const {
+		virtual char const * Get_Display_Name(void) const override {
 			return(Fetch_String(TXT_SCROLL_NE));
 		}
-		virtual char const * Get_Category(void) const {
+		virtual char const * Get_Category(void) const override {
 			return(Fetch_String((TXT_INTERFACE)));
 		}
-		virtual char const * Get_Description(void) const {
+		virtual char const * Get_Description(void) const override {
 			return(Fetch_String(TXT_SCROLL_NE_DESC));
 		}
 
-		virtual void Execute(void) const {
+		virtual void Execute(void) const override {
 			int distance = 34;
 			Map.Scroll_Map(FACING_NE, distance, true);
 		}
@@ -4632,20 +3993,20 @@ class ScrollNECommandClass : public CommandClass
 class ScrollSECommandClass : public CommandClass
 {
 	public:
-		virtual char const * Get_Unique_Name(void) const {
+		virtual char const * Get_Unique_Name(void) const override {
 			return("ScrollSouthEast");
 		}
-		virtual char const * Get_Display_Name(void) const {
+		virtual char const * Get_Display_Name(void) const override {
 			return(Fetch_String(TXT_SCROLL_SE));
 		}
-		virtual char const * Get_Category(void) const {
+		virtual char const * Get_Category(void) const override {
 			return(Fetch_String((TXT_INTERFACE)));
 		}
-		virtual char const * Get_Description(void) const {
+		virtual char const * Get_Description(void) const override {
 			return(Fetch_String(TXT_SCROLL_SE_DESC));
 		}
 
-		virtual void Execute(void) const {
+		virtual void Execute(void) const override {
 			int distance = 34;
 			Map.Scroll_Map(FACING_SE, distance, true);
 		}
@@ -4655,20 +4016,20 @@ class ScrollSECommandClass : public CommandClass
 class ScrollSWCommandClass : public CommandClass
 {
 	public:
-		virtual char const * Get_Unique_Name(void) const {
+		virtual char const * Get_Unique_Name(void) const override {
 			return("ScrollSouthWest");
 		}
-		virtual char const * Get_Display_Name(void) const {
+		virtual char const * Get_Display_Name(void) const override {
 			return(Fetch_String(TXT_SCROLL_SW));
 		}
-		virtual char const * Get_Category(void) const {
+		virtual char const * Get_Category(void) const override {
 			return(Fetch_String((TXT_INTERFACE)));
 		}
-		virtual char const * Get_Description(void) const {
+		virtual char const * Get_Description(void) const override {
 			return(Fetch_String(TXT_SCROLL_SW_DESC));
 		}
 
-		virtual void Execute(void) const {
+		virtual void Execute(void) const override {
 			int distance = 34;
 			Map.Scroll_Map(FACING_SW, distance, true);
 		}
@@ -4678,20 +4039,20 @@ class ScrollSWCommandClass : public CommandClass
 class ScrollNWCommandClass : public CommandClass
 {
 	public:
-		virtual char const * Get_Unique_Name(void) const {
+		virtual char const * Get_Unique_Name(void) const override {
 			return("ScrollNorthWest");
 		}
-		virtual char const * Get_Display_Name(void) const {
+		virtual char const * Get_Display_Name(void) const override {
 			return(Fetch_String(TXT_SCROLL_NW));
 		}
-		virtual char const * Get_Category(void) const {
+		virtual char const * Get_Category(void) const override {
 			return(Fetch_String((TXT_INTERFACE)));
 		}
-		virtual char const * Get_Description(void) const {
+		virtual char const * Get_Description(void) const override {
 			return(Fetch_String(TXT_SCROLL_NW_DESC));
 		}
 
-		virtual void Execute(void) const {
+		virtual void Execute(void) const override {
 			int distance = 34;
 			Map.Scroll_Map(FACING_NW, distance, true);
 		}
@@ -4712,20 +4073,20 @@ static void Jump_Camera(FacingType facing)
 class JumpCameraWCommandClass : public CommandClass
 {
 	public:
-		virtual char const * Get_Unique_Name(void) const {
+		virtual char const * Get_Unique_Name(void) const override {
 			return("JumpCameraWest");
 		}
-		virtual char const * Get_Display_Name(void) const {
+		virtual char const * Get_Display_Name(void) const override {
 			return(Fetch_String(TXT_JUMP_CAMERA_W));
 		}
-		virtual char const * Get_Category(void) const {
+		virtual char const * Get_Category(void) const override {
 			return(Fetch_String((TXT_INTERFACE)));
 		}
-		virtual char const * Get_Description(void) const {
+		virtual char const * Get_Description(void) const override {
 			return(Fetch_String(TXT_JUMP_CAMERA_W_DESC));
 		}
 
-		virtual void Execute(void) const {
+		virtual void Execute(void) const override {
 			Jump_Camera(FACING_W);
 		}
 };
@@ -4734,20 +4095,20 @@ class JumpCameraWCommandClass : public CommandClass
 class JumpCameraECommandClass : public CommandClass
 {
 	public:
-		virtual char const * Get_Unique_Name(void) const {
+		virtual char const * Get_Unique_Name(void) const override {
 			return("JumpCameraEast");
 		}
-		virtual char const * Get_Display_Name(void) const {
+		virtual char const * Get_Display_Name(void) const override {
 			return(Fetch_String(TXT_JUMP_CAMERA_E));
 		}
-		virtual char const * Get_Category(void) const {
+		virtual char const * Get_Category(void) const override {
 			return(Fetch_String((TXT_INTERFACE)));
 		}
-		virtual char const * Get_Description(void) const {
+		virtual char const * Get_Description(void) const override {
 			return(Fetch_String(TXT_JUMP_CAMERA_E_DESC));
 		}
 
-		virtual void Execute(void) const {
+		virtual void Execute(void) const override {
 			Jump_Camera(FACING_E);
 		}
 };
@@ -4756,20 +4117,20 @@ class JumpCameraECommandClass : public CommandClass
 class JumpCameraNCommandClass : public CommandClass
 {
 	public:
-		virtual char const * Get_Unique_Name(void) const {
+		virtual char const * Get_Unique_Name(void) const override {
 			return("JumpCameraNorth");
 		}
-		virtual char const * Get_Display_Name(void) const {
+		virtual char const * Get_Display_Name(void) const override {
 			return(Fetch_String(TXT_JUMP_CAMERA_N));
 		}
-		virtual char const * Get_Category(void) const {
+		virtual char const * Get_Category(void) const override {
 			return(Fetch_String((TXT_INTERFACE)));
 		}
-		virtual char const * Get_Description(void) const {
+		virtual char const * Get_Description(void) const override {
 			return(Fetch_String(TXT_JUMP_CAMERA_N_DESC));
 		}
 
-		virtual void Execute(void) const {
+		virtual void Execute(void) const override {
 			Jump_Camera(FACING_N);
 		}
 };
@@ -4778,20 +4139,20 @@ class JumpCameraNCommandClass : public CommandClass
 class JumpCameraSCommandClass : public CommandClass
 {
 	public:
-		virtual char const * Get_Unique_Name(void) const {
+		virtual char const * Get_Unique_Name(void) const override {
 			return("JumpCameraSouth");
 		}
-		virtual char const * Get_Display_Name(void) const {
+		virtual char const * Get_Display_Name(void) const override {
 			return(Fetch_String(TXT_JUMP_CAMERA_S));
 		}
-		virtual char const * Get_Category(void) const {
+		virtual char const * Get_Category(void) const override {
 			return(Fetch_String((TXT_INTERFACE)));
 		}
-		virtual char const * Get_Description(void) const {
+		virtual char const * Get_Description(void) const override {
 			return(Fetch_String(TXT_JUMP_CAMERA_S_DESC));
 		}
 
-		virtual void Execute(void) const {
+		virtual void Execute(void) const override {
 			Jump_Camera(FACING_S);
 		}
 };
@@ -4800,20 +4161,20 @@ class JumpCameraSCommandClass : public CommandClass
 class View1CommandClass : public CommandClass
 {
 	public:
-		virtual char const * Get_Unique_Name(void) const {
+		virtual char const * Get_Unique_Name(void) const override {
 			return("View1");
 		}
-		virtual char const * Get_Display_Name(void) const {
+		virtual char const * Get_Display_Name(void) const override {
 			return(Fetch_String(TXT_VIEW_BOOKMARK1));
 		}
-		virtual char const * Get_Category(void) const {
+		virtual char const * Get_Category(void) const override {
 			return(Fetch_String((TXT_INTERFACE)));
 		}
-		virtual char const * Get_Description(void) const {
+		virtual char const * Get_Description(void) const override {
 			return(Fetch_String(TXT_VIEW_BOOKMARK1_DESC));
 		}
 
-		virtual void Execute(void) const {
+		virtual void Execute(void) const override {
 			Coord coord(Scen->Views[0]);
 			coord.Z = Map.Get_Height_GL(coord);
 			TacticalMap->Set_Tactical_Position(coord);
@@ -4827,20 +4188,20 @@ class View1CommandClass : public CommandClass
 class View2CommandClass : public CommandClass
 {
 	public:
-		virtual char const * Get_Unique_Name(void) const {
+		virtual char const * Get_Unique_Name(void) const override {
 			return("View2");
 		}
-		virtual char const * Get_Display_Name(void) const {
+		virtual char const * Get_Display_Name(void) const override {
 			return(Fetch_String(TXT_VIEW_BOOKMARK2));
 		}
-		virtual char const * Get_Category(void) const {
+		virtual char const * Get_Category(void) const override {
 			return(Fetch_String((TXT_INTERFACE)));
 		}
-		virtual char const * Get_Description(void) const {
+		virtual char const * Get_Description(void) const override {
 			return(Fetch_String(TXT_VIEW_BOOKMARK2_DESC));
 		}
 
-		virtual void Execute(void) const {
+		virtual void Execute(void) const override {
 			Coord coord(Scen->Views[1]);
 			coord.Z = Map.Get_Height_GL(coord);
 			TacticalMap->Set_Tactical_Position(coord);
@@ -4854,20 +4215,20 @@ class View2CommandClass : public CommandClass
 class View3CommandClass : public CommandClass
 {
 	public:
-		virtual char const * Get_Unique_Name(void) const {
+		virtual char const * Get_Unique_Name(void) const override {
 			return("View3");
 		}
-		virtual char const * Get_Display_Name(void) const {
+		virtual char const * Get_Display_Name(void) const override {
 			return(Fetch_String(TXT_VIEW_BOOKMARK3));
 		}
-		virtual char const * Get_Category(void) const {
+		virtual char const * Get_Category(void) const override {
 			return(Fetch_String((TXT_INTERFACE)));
 		}
-		virtual char const * Get_Description(void) const {
+		virtual char const * Get_Description(void) const override {
 			return(Fetch_String(TXT_VIEW_BOOKMARK3_DESC));
 		}
 
-		virtual void Execute(void) const {
+		virtual void Execute(void) const override {
 			Coord coord(Scen->Views[2]);
 			coord.Z = Map.Get_Height_GL(coord);
 			TacticalMap->Set_Tactical_Position(coord);
@@ -4881,20 +4242,20 @@ class View3CommandClass : public CommandClass
 class View4CommandClass : public CommandClass
 {
 	public:
-		virtual char const * Get_Unique_Name(void) const {
+		virtual char const * Get_Unique_Name(void) const override {
 			return("View4");
 		}
-		virtual char const * Get_Display_Name(void) const {
+		virtual char const * Get_Display_Name(void) const override {
 			return(Fetch_String(TXT_VIEW_BOOKMARK4));
 		}
-		virtual char const * Get_Category(void) const {
+		virtual char const * Get_Category(void) const override {
 			return(Fetch_String((TXT_INTERFACE)));
 		}
-		virtual char const * Get_Description(void) const {
+		virtual char const * Get_Description(void) const override {
 			return(Fetch_String(TXT_VIEW_BOOKMARK4_DESC));
 		}
 
-		virtual void Execute(void) const {
+		virtual void Execute(void) const override {
 			Coord coord(Scen->Views[3]);
 			coord.Z = Map.Get_Height_GL(coord);
 			TacticalMap->Set_Tactical_Position(coord);
@@ -4908,20 +4269,20 @@ class View4CommandClass : public CommandClass
 class SetView1CommandClass : public CommandClass
 {
 	public:
-		virtual char const * Get_Unique_Name(void) const {
+		virtual char const * Get_Unique_Name(void) const override {
 			return("SetView1");
 		}
-		virtual char const * Get_Display_Name(void) const {
+		virtual char const * Get_Display_Name(void) const override {
 			return(Fetch_String(TXT_SET_BOOKMARK1));
 		}
-		virtual char const * Get_Category(void) const {
+		virtual char const * Get_Category(void) const override {
 			return(Fetch_String((TXT_INTERFACE)));
 		}
-		virtual char const * Get_Description(void) const {
+		virtual char const * Get_Description(void) const override {
 			return(Fetch_String(TXT_SET_BOOKMARK1_DESC));
 		}
 
-		virtual void Execute(void) const {
+		virtual void Execute(void) const override {
 			Point2D pixel = TacticalMap->Get_Relative_Tactical_Position();
 			Scen->Views[0] = TacticalMap->Pixel_To_Cell(pixel);
 		}
@@ -4931,20 +4292,20 @@ class SetView1CommandClass : public CommandClass
 class SetView2CommandClass : public CommandClass
 {
 	public:
-		virtual char const * Get_Unique_Name(void) const {
+		virtual char const * Get_Unique_Name(void) const override {
 			return("SetView2");
 		}
-		virtual char const * Get_Display_Name(void) const {
+		virtual char const * Get_Display_Name(void) const override {
 			return(Fetch_String(TXT_SET_BOOKMARK2));
 		}
-		virtual char const * Get_Category(void) const {
+		virtual char const * Get_Category(void) const override {
 			return(Fetch_String((TXT_INTERFACE)));
 		}
-		virtual char const * Get_Description(void) const {
+		virtual char const * Get_Description(void) const override {
 			return(Fetch_String(TXT_SET_BOOKMARK2_DESC));
 		}
 
-		virtual void Execute(void) const {
+		virtual void Execute(void) const override {
 			Point2D pixel = TacticalMap->Get_Relative_Tactical_Position();
 			Scen->Views[1] = TacticalMap->Pixel_To_Cell(pixel);
 		}
@@ -4954,20 +4315,20 @@ class SetView2CommandClass : public CommandClass
 class SetView3CommandClass : public CommandClass
 {
 	public:
-		virtual char const * Get_Unique_Name(void) const {
+		virtual char const * Get_Unique_Name(void) const override {
 			return("SetView3");
 		}
-		virtual char const * Get_Display_Name(void) const {
+		virtual char const * Get_Display_Name(void) const override {
 			return(Fetch_String(TXT_SET_BOOKMARK3));
 		}
-		virtual char const * Get_Category(void) const {
+		virtual char const * Get_Category(void) const override {
 			return(Fetch_String((TXT_INTERFACE)));
 		}
-		virtual char const * Get_Description(void) const {
+		virtual char const * Get_Description(void) const override {
 			return(Fetch_String(TXT_SET_BOOKMARK3_DESC));
 		}
 
-		virtual void Execute(void) const {
+		virtual void Execute(void) const override {
 			Point2D pixel = TacticalMap->Get_Relative_Tactical_Position();
 			Scen->Views[2] = TacticalMap->Pixel_To_Cell(pixel);
 		}
@@ -4977,20 +4338,20 @@ class SetView3CommandClass : public CommandClass
 class SetView4CommandClass : public CommandClass
 {
 	public:
-		virtual char const * Get_Unique_Name(void) const {
+		virtual char const * Get_Unique_Name(void) const override {
 			return("SetView4");
 		}
-		virtual char const * Get_Display_Name(void) const {
+		virtual char const * Get_Display_Name(void) const override {
 			return(Fetch_String(TXT_SET_BOOKMARK4));
 		}
-		virtual char const * Get_Category(void) const {
+		virtual char const * Get_Category(void) const override {
 			return(Fetch_String((TXT_INTERFACE)));
 		}
-		virtual char const * Get_Description(void) const {
+		virtual char const * Get_Description(void) const override {
 			return(Fetch_String(TXT_SET_BOOKMARK4_DESC));
 		}
 
-		virtual void Execute(void) const {
+		virtual void Execute(void) const override {
 			Point2D pixel = TacticalMap->Get_Relative_Tactical_Position();
 			Scen->Views[3] = TacticalMap->Pixel_To_Cell(pixel);
 		}
@@ -5000,20 +4361,20 @@ class SetView4CommandClass : public CommandClass
 class FollowCommandClass : public CommandClass
 {
 	public:
-		virtual char const * Get_Unique_Name(void) const {
+		virtual char const * Get_Unique_Name(void) const override {
 			return("Follow");
 		}
-		virtual char const * Get_Display_Name(void) const {
+		virtual char const * Get_Display_Name(void) const override {
 			return(Fetch_String(TXT_FOLLOW));
 		}
-		virtual char const * Get_Category(void) const {
+		virtual char const * Get_Category(void) const override {
 			return(Fetch_String((TXT_INTERFACE)));
 		}
-		virtual char const * Get_Description(void) const {
+		virtual char const * Get_Description(void) const override {
 			return(Fetch_String(TXT_FOLLOW_DESC));
 		}
 
-		virtual void Execute(void) const {
+		virtual void Execute(void) const override {
 			if (CurrentObject.Count() != 0 && Map.Object_To_Follow() == NULL) {
 				Map.Set_To_Follow(CurrentObject[0]);
 			} else {
@@ -5026,20 +4387,20 @@ class FollowCommandClass : public CommandClass
 class NextObjectCommandClass : public CommandClass
 {
 	public:
-		virtual char const * Get_Unique_Name(void) const {
+		virtual char const * Get_Unique_Name(void) const override {
 			return("NextObject");
 		}
-		virtual char const * Get_Display_Name(void) const {
+		virtual char const * Get_Display_Name(void) const override {
 			return(Fetch_String(TXT_NEXT_OBJECT));
 		}
-		virtual char const * Get_Category(void) const {
+		virtual char const * Get_Category(void) const override {
 			return(Fetch_String((TXT_SELECTION)));
 		}
-		virtual char const * Get_Description(void) const {
+		virtual char const * Get_Description(void) const override {
 			return(Fetch_String(TXT_NEXT_OBJECT_DESC));
 		}
 
-		virtual void Execute(void) const {
+		virtual void Execute(void) const override {
 			Map.Power_Mode_Control(0);
 			Map.Waypoint_Mode_Control(0);
 			Map.Repair_Mode_Control(0);
@@ -5062,19 +4423,19 @@ class NextObjectCommandClass : public CommandClass
 class WaypointCommandClass : public CommandClass
 {
 	public:
-		virtual char const * Get_Unique_Name(void) const {
+		virtual char const * Get_Unique_Name(void) const override {
 			return("WaypointMode");
 		}
-		virtual char const * Get_Display_Name(void) const {
+		virtual char const * Get_Display_Name(void) const override {
 			return(Fetch_String(TXT_WAYPOINTMODE));
 		}
-		virtual char const * Get_Category(void) const {
+		virtual char const * Get_Category(void) const override {
 			return(Fetch_String((TXT_INTERFACE)));
 		}
-		virtual char const * Get_Description(void) const {
+		virtual char const * Get_Description(void) const override {
 			return(Fetch_String(TXT_WAYPOINTMODE_DESC));
 		}
-		virtual void Execute(void) const {
+		virtual void Execute(void) const override {
 			Map.Waypoint_Mode_Control(-1);
 		}
 };
@@ -5085,45 +4446,43 @@ class WaypointCommandClass : public CommandClass
 class ScreenCaptureCommandClass : public CommandClass
 {
 	public:
-		virtual char const * Get_Unique_Name(void) const {
+		virtual char const * Get_Unique_Name(void) const override {
 			return("ScreenCapture");
 		}
-		virtual char const * Get_Display_Name(void) const {
+		virtual char const * Get_Display_Name(void) const override {
 			return(Fetch_String(TXT_SCRNCAP));
 		}
-		virtual char const * Get_Category(void) const {
+		virtual char const * Get_Category(void) const override {
 			return(Fetch_String((TXT_INTERFACE)));
 		}
-		virtual char const * Get_Description(void) const {
+		virtual char const * Get_Description(void) const override {
 			return(Fetch_String(TXT_SCRNCAP_DESC));
 		}
-		virtual void Execute(void) const {
+		virtual void Execute(void) const override {
 			{
-				/*
-				 * The whole frame is captured whatever size the window happens to be,
-				 * limited only by the surface it is copied into.
-				 */
-				Rect dest_rect = VisibleSurface->Get_Rect();
-				dest_rect.Width = std::min(dest_rect.Width, HiddenSurface->Get_Width());
-				dest_rect.Height = std::min(dest_rect.Height, HiddenSurface->Get_Height());
+				// The presented frame, at render resolution whatever the window size.
+				DSurface const * surface = (DSurface const *)VisibleSurface;
+				unsigned short const * pixels = (unsigned short const *)surface->Get_Buffer();
+				if (pixels == NULL) {
+					return;
+				}
 
-				Hide_Mouse();
-
-				HiddenSurface->Blit_From(Rect(0, 0, HiddenSurface->Get_Width(), HiddenSurface->Get_Height()),
-					*VisibleSurface, dest_rect);
-
-				Show_Mouse();
-
+				// Only the Screenshots folder is searched for a free number.
 				char fname[128];
+				std::string path;
 				int index = -1;
 
 				do {
 					index++;
-					sprintf(fname, "SCRN%04d.pcx", index);
-				} while (CCFileClass(fname).Is_Available());
+					sprintf(fname, "SCRN%04d.png", index);
+					path = Screenshot_Name(fname);
+				} while (RawFileClass(path.c_str()).Is_Available());
 
-				CCFileClass file(fname);
-				Write_PCX_File(file, *HiddenSurface, &GamePalette);
+				RawFileClass file(path.c_str());
+				if (!Write_PNG_File(file, surface->Get_Width(), surface->Get_Height(), surface->Stride(), pixels)) {
+					DebugString("Failed to write screen capture %s!\n", path.c_str());
+					file.Delete();
+				}
 			}
 		}
 };
@@ -5163,20 +4522,20 @@ static void Step_Theme(int step)
 class PrevThemeCommandClass : public CommandClass
 {
 	public:
-		virtual char const * Get_Unique_Name(void) const {
+		virtual char const * Get_Unique_Name(void) const override {
 			return("PrevTheme");
 		}
-		virtual char const * Get_Display_Name(void) const {
+		virtual char const * Get_Display_Name(void) const override {
 			return(Fetch_String(TXT_PREV_THEME));
 		}
-		virtual char const * Get_Category(void) const {
+		virtual char const * Get_Category(void) const override {
 			return(Fetch_String((TXT_INTERFACE)));
 		}
-		virtual char const * Get_Description(void) const {
+		virtual char const * Get_Description(void) const override {
 			return(Fetch_String(TXT_PREV_THEME_DESC));
 		}
 
-		virtual void Execute(void) const {
+		virtual void Execute(void) const override {
 			Step_Theme(-1);
 		}
 };
@@ -5185,20 +4544,20 @@ class PrevThemeCommandClass : public CommandClass
 class NextThemeCommandClass : public CommandClass
 {
 	public:
-		virtual char const * Get_Unique_Name(void) const {
+		virtual char const * Get_Unique_Name(void) const override {
 			return("NextTheme");
 		}
-		virtual char const * Get_Display_Name(void) const {
+		virtual char const * Get_Display_Name(void) const override {
 			return(Fetch_String(TXT_NEXT_THEME));
 		}
-		virtual char const * Get_Category(void) const {
+		virtual char const * Get_Category(void) const override {
 			return(Fetch_String((TXT_INTERFACE)));
 		}
-		virtual char const * Get_Description(void) const {
+		virtual char const * Get_Description(void) const override {
 			return(Fetch_String(TXT_NEXT_THEME_DESC));
 		}
 
-		virtual void Execute(void) const {
+		virtual void Execute(void) const override {
 			Step_Theme(1);
 		}
 };
@@ -5207,20 +4566,20 @@ class NextThemeCommandClass : public CommandClass
 class SelectSameTypeCommandClass : public CommandClass
 {
 	public:
-		virtual char const * Get_Unique_Name(void) const {
+		virtual char const * Get_Unique_Name(void) const override {
 			return("SelectType");
 		}
-		virtual char const * Get_Display_Name(void) const {
+		virtual char const * Get_Display_Name(void) const override {
 			return(Fetch_String(TXT_SELECT_TYPE));
 		}
-		virtual char const * Get_Category(void) const {
+		virtual char const * Get_Category(void) const override {
 			return(Fetch_String((TXT_SELECTION)));
 		}
-		virtual char const * Get_Description(void) const {
+		virtual char const * Get_Description(void) const override {
 			return(Fetch_String(TXT_SELECT_TYPE_DESC));
 		}
 
-		virtual void Execute(void) const {
+		virtual void Execute(void) const override {
 			// A second press within half a second widens the sweep from the view to the whole map.
 			int now = TickCount;
 			bool widen = (LastTick >= 0) && (now - LastTick < TIMER_SECOND / 2);
@@ -5229,7 +4588,7 @@ class SelectSameTypeCommandClass : public CommandClass
 			SoughtTypes.clear();
 			for (int i = 0; i < CurrentObject.Count(); i++) {
 				ObjectClass * obj = CurrentObject[i];
-				if (!obj->Is_Techno() || !((TechnoClass *)obj)->House->Is_Player_Control()) {
+				if (!obj->Is_Techno() || !((TechnoClass *)obj)->House->Is_Player_Commanded()) {
 					continue;
 				}
 				SoughtTypes.insert(obj->TClass);
@@ -5262,7 +4621,7 @@ class SelectSameTypeCommandClass : public CommandClass
 		/// <remarks>SoughtTypes must hold the desired types before calling this routine.</remarks>
 		static void Select_Callback(ObjectClass * obj)
 		{
-			if (obj != NULL && obj->Is_Techno() && obj->IsDown && !obj->IsSelected && SoughtTypes.contains(obj->TClass) && ((TechnoClass *)obj)->House->Is_Player_Control()) {
+			if (obj != NULL && obj->Is_Techno() && obj->IsDown && !obj->IsSelected && SoughtTypes.contains(obj->TClass) && ((TechnoClass *)obj)->House->Is_Player_Commanded()) {
 				obj->Select();
 			}
 		}
@@ -5315,7 +4674,7 @@ void SelectionFilterClass::Execute(bool add_lower)
 			continue;
 		}
 		TechnoClass * techno = (TechnoClass *)obj;
-		if (!techno->House->Is_Player_Control()) {
+		if (!techno->House->Is_Player_Commanded()) {
 			continue;
 		}
 		int tier = Tier(techno);
@@ -5408,7 +4767,7 @@ SelectionFilterClass::TechnoList SelectionFilterClass::Resolve_Last_Full(void) c
 	TechnoList list;
 	for (TargetClass const & target : LastFull) {
 		TechnoClass * techno = target.As_Techno();
-		if (techno != NULL && techno->IsActive && !techno->IsInLimbo && techno->House->Is_Player_Control()) {
+		if (techno != NULL && techno->IsActive && !techno->IsInLimbo && techno->House->Is_Player_Commanded()) {
 			list.push_back(techno);
 		}
 	}
@@ -5444,20 +4803,20 @@ static int Health_Tier(TechnoClass const * techno)
 class VeterancyFilterCommandClass : public CommandClass
 {
 	public:
-		virtual char const * Get_Unique_Name(void) const {
+		virtual char const * Get_Unique_Name(void) const override {
 			return("VeterancyFilter");
 		}
-		virtual char const * Get_Display_Name(void) const {
+		virtual char const * Get_Display_Name(void) const override {
 			return(Fetch_String(TXT_VETERANCY_FILTER));
 		}
-		virtual char const * Get_Category(void) const {
+		virtual char const * Get_Category(void) const override {
 			return(Fetch_String((TXT_SELECTION)));
 		}
-		virtual char const * Get_Description(void) const {
+		virtual char const * Get_Description(void) const override {
 			return(Fetch_String(TXT_VETERANCY_FILTER_DESC));
 		}
 
-		virtual void Execute(void) const {
+		virtual void Execute(void) const override {
 			Filter.Execute(false);
 		}
 
@@ -5468,20 +4827,20 @@ class VeterancyFilterCommandClass : public CommandClass
 class VeterancyFilterAddLowerCommandClass : public CommandClass
 {
 	public:
-		virtual char const * Get_Unique_Name(void) const {
+		virtual char const * Get_Unique_Name(void) const override {
 			return("VeterancyFilterAddLower");
 		}
-		virtual char const * Get_Display_Name(void) const {
+		virtual char const * Get_Display_Name(void) const override {
 			return(Fetch_String(TXT_VETERANCY_FILTER_ADD));
 		}
-		virtual char const * Get_Category(void) const {
+		virtual char const * Get_Category(void) const override {
 			return(Fetch_String((TXT_SELECTION)));
 		}
-		virtual char const * Get_Description(void) const {
+		virtual char const * Get_Description(void) const override {
 			return(Fetch_String(TXT_VETERANCY_FILTER_ADD_DESC));
 		}
 
-		virtual void Execute(void) const {
+		virtual void Execute(void) const override {
 			VeterancyFilterCommandClass::Filter.Execute(true);
 		}
 };
@@ -5490,20 +4849,20 @@ class VeterancyFilterAddLowerCommandClass : public CommandClass
 class HealthFilterCommandClass : public CommandClass
 {
 	public:
-		virtual char const * Get_Unique_Name(void) const {
+		virtual char const * Get_Unique_Name(void) const override {
 			return("HealthFilter");
 		}
-		virtual char const * Get_Display_Name(void) const {
+		virtual char const * Get_Display_Name(void) const override {
 			return(Fetch_String(TXT_HEALTH_FILTER));
 		}
-		virtual char const * Get_Category(void) const {
+		virtual char const * Get_Category(void) const override {
 			return(Fetch_String((TXT_SELECTION)));
 		}
-		virtual char const * Get_Description(void) const {
+		virtual char const * Get_Description(void) const override {
 			return(Fetch_String(TXT_HEALTH_FILTER_DESC));
 		}
 
-		virtual void Execute(void) const {
+		virtual void Execute(void) const override {
 			Filter.Execute(false);
 		}
 
@@ -5514,20 +4873,20 @@ class HealthFilterCommandClass : public CommandClass
 class HealthFilterAddLowerCommandClass : public CommandClass
 {
 	public:
-		virtual char const * Get_Unique_Name(void) const {
+		virtual char const * Get_Unique_Name(void) const override {
 			return("HealthFilterAddLower");
 		}
-		virtual char const * Get_Display_Name(void) const {
+		virtual char const * Get_Display_Name(void) const override {
 			return(Fetch_String(TXT_HEALTH_FILTER_ADD));
 		}
-		virtual char const * Get_Category(void) const {
+		virtual char const * Get_Category(void) const override {
 			return(Fetch_String((TXT_SELECTION)));
 		}
-		virtual char const * Get_Description(void) const {
+		virtual char const * Get_Description(void) const override {
 			return(Fetch_String(TXT_HEALTH_FILTER_ADD_DESC));
 		}
 
-		virtual void Execute(void) const {
+		virtual void Execute(void) const override {
 			HealthFilterCommandClass::Filter.Execute(true);
 		}
 };
@@ -5536,20 +4895,20 @@ class HealthFilterAddLowerCommandClass : public CommandClass
 class SelectOneLessCommandClass : public CommandClass
 {
 	public:
-		virtual char const * Get_Unique_Name(void) const {
+		virtual char const * Get_Unique_Name(void) const override {
 			return("SelectOneLess");
 		}
-		virtual char const * Get_Display_Name(void) const {
+		virtual char const * Get_Display_Name(void) const override {
 			return(Fetch_String(TXT_SELECT_ONE_LESS));
 		}
-		virtual char const * Get_Category(void) const {
+		virtual char const * Get_Category(void) const override {
 			return(Fetch_String((TXT_SELECTION)));
 		}
-		virtual char const * Get_Description(void) const {
+		virtual char const * Get_Description(void) const override {
 			return(Fetch_String(TXT_SELECT_ONE_LESS_DESC));
 		}
 
-		virtual void Execute(void) const {
+		virtual void Execute(void) const override {
 			if (CurrentObject.Count() > 0) {
 				CurrentObject[CurrentObject.Count() - 1]->Unselect();
 			}
@@ -5570,31 +4929,32 @@ void Reset_Selection_Filters(void)
 class ManualPlaceCommandClass : public CommandClass
 {
 	public:
-		virtual char const * Get_Unique_Name(void) const {
+		virtual char const * Get_Unique_Name(void) const override {
 			return("ManualPlace");
 		}
-		virtual char const * Get_Display_Name(void) const {
+		virtual char const * Get_Display_Name(void) const override {
 			return(Fetch_String(TXT_MANUAL_PLACE));
 		}
-		virtual char const * Get_Category(void) const {
+		virtual char const * Get_Category(void) const override {
 			return(Fetch_String((TXT_INTERFACE)));
 		}
-		virtual char const * Get_Description(void) const {
+		virtual char const * Get_Description(void) const override {
 			return(Fetch_String(TXT_MANUAL_PLACE_DESC));
 		}
 
-		virtual void Execute(void) const {
-			FactoryClass * factory = PlayerPtr->Fetch_Factory(RTTI_BUILDING);
-			if (factory == NULL || !factory->Has_Completed()) {
-				return;
+		// A finished structure is taken before a finished defense, and one already being placed is
+		// skipped, so a second press switches placement to the other.
+		virtual void Execute(void) const override {
+			TechnoClass * pending = NULL;
+			for (ProductionQueueType queue : Rule->ProductionCategories.Queues_Of(RTTI_BUILDINGTYPE)) {
+				FactoryClass * factory = PlayerPtr->Production.Shared_Factory(queue);
+				if (factory != NULL && factory->Has_Completed() && factory->Get_Object() != NULL && factory->Get_Object()->RTTI == RTTI_BUILDING
+					&& factory->Get_Object() != Map.PendingObjectPtr) {
+					pending = factory->Get_Object();
+					break;
+				}
 			}
-
-			TechnoClass * pending = factory->Get_Object();
-			if (pending == NULL || pending->RTTI != RTTI_BUILDING) {
-				return;
-			}
-
-			if (Map.PendingObjectPtr == pending) {
+			if (pending == NULL) {
 				return;
 			}
 
@@ -5606,6 +4966,12 @@ class ManualPlaceCommandClass : public CommandClass
 			// Drop any superweapon cursor, so that placing the building does not return to it.
 			Map.IsTargettingMode = SUPER_NONE;
 
+			if (Map.PendingObjectPtr != NULL && Map.PendingObjectPtr->RTTI == RTTI_BUILDING) {
+				Map.PendingObjectPtr = NULL;
+				Map.PendingObject = NULL;
+				Map.PendingHouse = HOUSE_NONE;
+				Map.Set_Cursor_Shape(NULL);
+			}
 			PlayerPtr->Manual_Place(builder, (BuildingClass *)pending);
 		}
 };
@@ -5617,12 +4983,13 @@ class ManualPlaceCommandClass : public CommandClass
 /// </summary>
 static void Repeat_Last_Production(RTTIType type, int id)
 {
-	if (id < 0 || !Map.Is_On_Sidebar(type, id)) {
+	TechnoTypeClass const * techno = Fetch_Techno_Type(type, id);
+	if (techno == NULL || !Map.Is_On_Sidebar(type, id)) {
 		return;
 	}
 
 	if (type == RTTI_BUILDINGTYPE) {
-		FactoryClass * factory = PlayerPtr->Fetch_Factory(type);
+		FactoryClass * factory = PlayerPtr->Production.Shared_Factory(techno->Production_Queue());
 		if (factory != NULL && factory->Get_Object() != NULL) {
 			if (factory->Is_Building() || factory->Has_Production_Target()) {
 				Speak(VOX_NO_FACTORY);
@@ -5632,27 +4999,27 @@ static void Repeat_Last_Production(RTTIType type, int id)
 	}
 
 	Speak(type == RTTI_INFANTRYTYPE ? VOX_TRAINING : VOX_BUILDING);
-	OutList.push_back(EventClass(PlayerPtr->HeapID, EventClass::PRODUCE, type, id));
+	OutList.push_back(EventClass(PlayerPtr->HeapID, EventClass::PRODUCE, techno->Production_Queue(), id));
 }
 
 
 class RepeatLastBuildingCommandClass : public CommandClass
 {
 	public:
-		virtual char const * Get_Unique_Name(void) const {
+		virtual char const * Get_Unique_Name(void) const override {
 			return("RepeatLastBuilding");
 		}
-		virtual char const * Get_Display_Name(void) const {
+		virtual char const * Get_Display_Name(void) const override {
 			return(Fetch_String(TXT_REPEAT_LAST_BUILDING));
 		}
-		virtual char const * Get_Category(void) const {
+		virtual char const * Get_Category(void) const override {
 			return(Fetch_String((TXT_INTERFACE)));
 		}
-		virtual char const * Get_Description(void) const {
+		virtual char const * Get_Description(void) const override {
 			return(Fetch_String(TXT_REPEAT_LAST_BUILDING_DESC));
 		}
 
-		virtual void Execute(void) const {
+		virtual void Execute(void) const override {
 			Repeat_Last_Production(RTTI_BUILDINGTYPE, PlayerPtr->JustBuiltStructure);
 		}
 };
@@ -5661,20 +5028,20 @@ class RepeatLastBuildingCommandClass : public CommandClass
 class RepeatLastInfantryCommandClass : public CommandClass
 {
 	public:
-		virtual char const * Get_Unique_Name(void) const {
+		virtual char const * Get_Unique_Name(void) const override {
 			return("RepeatLastInfantry");
 		}
-		virtual char const * Get_Display_Name(void) const {
+		virtual char const * Get_Display_Name(void) const override {
 			return(Fetch_String(TXT_REPEAT_LAST_INFANTRY));
 		}
-		virtual char const * Get_Category(void) const {
+		virtual char const * Get_Category(void) const override {
 			return(Fetch_String((TXT_INTERFACE)));
 		}
-		virtual char const * Get_Description(void) const {
+		virtual char const * Get_Description(void) const override {
 			return(Fetch_String(TXT_REPEAT_LAST_INFANTRY_DESC));
 		}
 
-		virtual void Execute(void) const {
+		virtual void Execute(void) const override {
 			Repeat_Last_Production(RTTI_INFANTRYTYPE, PlayerPtr->JustBuiltInfantry);
 		}
 };
@@ -5683,20 +5050,20 @@ class RepeatLastInfantryCommandClass : public CommandClass
 class RepeatLastUnitCommandClass : public CommandClass
 {
 	public:
-		virtual char const * Get_Unique_Name(void) const {
+		virtual char const * Get_Unique_Name(void) const override {
 			return("RepeatLastUnit");
 		}
-		virtual char const * Get_Display_Name(void) const {
+		virtual char const * Get_Display_Name(void) const override {
 			return(Fetch_String(TXT_REPEAT_LAST_UNIT));
 		}
-		virtual char const * Get_Category(void) const {
+		virtual char const * Get_Category(void) const override {
 			return(Fetch_String((TXT_INTERFACE)));
 		}
-		virtual char const * Get_Description(void) const {
+		virtual char const * Get_Description(void) const override {
 			return(Fetch_String(TXT_REPEAT_LAST_UNIT_DESC));
 		}
 
-		virtual void Execute(void) const {
+		virtual void Execute(void) const override {
 			Repeat_Last_Production(RTTI_UNITTYPE, PlayerPtr->JustBuiltUnit);
 		}
 };
@@ -5705,20 +5072,20 @@ class RepeatLastUnitCommandClass : public CommandClass
 class RepeatLastAircraftCommandClass : public CommandClass
 {
 	public:
-		virtual char const * Get_Unique_Name(void) const {
+		virtual char const * Get_Unique_Name(void) const override {
 			return("RepeatLastAircraft");
 		}
-		virtual char const * Get_Display_Name(void) const {
+		virtual char const * Get_Display_Name(void) const override {
 			return(Fetch_String(TXT_REPEAT_LAST_AIRCRAFT));
 		}
-		virtual char const * Get_Category(void) const {
+		virtual char const * Get_Category(void) const override {
 			return(Fetch_String((TXT_INTERFACE)));
 		}
-		virtual char const * Get_Description(void) const {
+		virtual char const * Get_Description(void) const override {
 			return(Fetch_String(TXT_REPEAT_LAST_AIRCRAFT_DESC));
 		}
 
-		virtual void Execute(void) const {
+		virtual void Execute(void) const override {
 			Repeat_Last_Production(RTTI_AIRCRAFTTYPE, PlayerPtr->JustBuiltAircraft);
 		}
 };
@@ -5730,7 +5097,7 @@ class RepeatLastAircraftCommandClass : public CommandClass
 /// </summary>
 static bool Quick_Save_Allowed(void)
 {
-	if (!ScenarioActive || Session.Play || Scen->IsInputLocked) {
+	if (!ScenarioActive || Scen->IsInputLocked) {
 		return(false);
 	}
 	if (Session.Type != GAME_NORMAL && Session.Type != GAME_SKIRMISH) {
@@ -5743,20 +5110,20 @@ static bool Quick_Save_Allowed(void)
 class QuickSaveCommandClass : public CommandClass
 {
 	public:
-		virtual char const * Get_Unique_Name(void) const {
+		virtual char const * Get_Unique_Name(void) const override {
 			return("QuickSave");
 		}
-		virtual char const * Get_Display_Name(void) const {
+		virtual char const * Get_Display_Name(void) const override {
 			return(Fetch_String(TXT_QUICK_SAVE));
 		}
-		virtual char const * Get_Category(void) const {
+		virtual char const * Get_Category(void) const override {
 			return(Fetch_String((TXT_INTERFACE)));
 		}
-		virtual char const * Get_Description(void) const {
+		virtual char const * Get_Description(void) const override {
 			return(Fetch_String(TXT_QUICK_SAVE_DESC));
 		}
 
-		virtual void Execute(void) const {
+		virtual void Execute(void) const override {
 			if (Quick_Save_Allowed()) {
 				SaveManager.Request_Quick_Save();
 			}
@@ -5767,20 +5134,20 @@ class QuickSaveCommandClass : public CommandClass
 class QuickLoadCommandClass : public CommandClass
 {
 	public:
-		virtual char const * Get_Unique_Name(void) const {
+		virtual char const * Get_Unique_Name(void) const override {
 			return("QuickLoad");
 		}
-		virtual char const * Get_Display_Name(void) const {
+		virtual char const * Get_Display_Name(void) const override {
 			return(Fetch_String(TXT_QUICK_LOAD));
 		}
-		virtual char const * Get_Category(void) const {
+		virtual char const * Get_Category(void) const override {
 			return(Fetch_String((TXT_INTERFACE)));
 		}
-		virtual char const * Get_Description(void) const {
+		virtual char const * Get_Description(void) const override {
 			return(Fetch_String(TXT_QUICK_LOAD_DESC));
 		}
 
-		virtual void Execute(void) const {
+		virtual void Execute(void) const override {
 			if (!Quick_Save_Allowed()) {
 				return;
 			}
@@ -5798,23 +5165,64 @@ class QuickLoadCommandClass : public CommandClass
 };
 
 
+class IncreaseGameSpeedCommandClass : public CommandClass
+{
+	public:
+		virtual char const * Get_Unique_Name(void) const override { return ("IncreaseGameSpeed"); }
+		virtual char const * Get_Display_Name(void) const override { return (Fetch_String(TXT_INCREASE_GAME_SPEED)); }
+		virtual char const * Get_Category(void) const override { return (Fetch_String((TXT_INTERFACE))); }
+		virtual char const * Get_Description(void) const override { return (Fetch_String(TXT_INCREASE_GAME_SPEED_DESC)); }
+
+		virtual void Execute(void) const override
+		{
+			// Not allowed in multiplayer games
+			if (Session.Is_Network_Game()) return;
+
+			int game_speed = Session.Pending_Game_Speed();
+			game_speed -= 1;
+
+			Options.Set_Game_Speed(game_speed);
+		}
+};
+
+class DecreaseGameSpeedCommandClass : public CommandClass
+{
+	public:
+		virtual char const * Get_Unique_Name(void) const override { return ("DecreaseGameSpeed"); }
+		virtual char const * Get_Display_Name(void) const override { return (Fetch_String(TXT_DECREASE_GAME_SPEED)); }
+		virtual char const * Get_Category(void) const override { return (Fetch_String((TXT_INTERFACE))); }
+		virtual char const * Get_Description(void) const override { return (Fetch_String(TXT_DECREASE_GAME_SPEED_DESC)); }
+
+		virtual void Execute(void) const override
+		{
+			// Not allowed in multiplayer games
+			if (Session.Is_Network_Game()) return;
+
+			int game_speed = Session.Pending_Game_Speed();
+			game_speed += 1;
+
+			Options.Set_Game_Speed(game_speed);
+		}
+};
+
+
 class ChatToAllCommandClass : public CommandClass
 {
 	public:
-		virtual char const * Get_Unique_Name(void) const {
+		virtual char const * Get_Unique_Name(void) const override {
 			return("ChatToAll");
 		}
-		virtual char const * Get_Display_Name(void) const {
+		virtual char const * Get_Display_Name(void) const override {
 			return(Fetch_String(TXT_CHAT_TO_ALL));
 		}
-		virtual char const * Get_Category(void) const {
-			return(Fetch_String(TXT_CHAT));
+		virtual char const * Get_Category(void) const override {
+			return(Fetch_String(TXT_INTERFACE));
 		}
-		virtual char const * Get_Description(void) const {
+		virtual char const * Get_Description(void) const override {
 			return(Fetch_String(TXT_CHAT_TO_ALL_DESC));
 		}
 
-		virtual void Execute(void) const {
+		virtual void Execute(void) const override {
 			Chat_Begin(ChatScopeType::Everyone);
 		}
 };
@@ -5823,20 +5231,20 @@ class ChatToAllCommandClass : public CommandClass
 class ChatToAlliesCommandClass : public CommandClass
 {
 	public:
-		virtual char const * Get_Unique_Name(void) const {
+		virtual char const * Get_Unique_Name(void) const override {
 			return("ChatToAllies");
 		}
-		virtual char const * Get_Display_Name(void) const {
+		virtual char const * Get_Display_Name(void) const override {
 			return(Fetch_String(TXT_CHAT_TO_ALLIES));
 		}
-		virtual char const * Get_Category(void) const {
-			return(Fetch_String(TXT_CHAT));
+		virtual char const * Get_Category(void) const override {
+			return(Fetch_String(TXT_INTERFACE));
 		}
-		virtual char const * Get_Description(void) const {
+		virtual char const * Get_Description(void) const override {
 			return(Fetch_String(TXT_CHAT_TO_ALLIES_DESC));
 		}
 
-		virtual void Execute(void) const {
+		virtual void Execute(void) const override {
 			// An observer holds no allies; its team is the other observers.
 			Chat_Begin(PlayerPtr->IsObserver ? ChatScopeType::Observers : ChatScopeType::Allies);
 		}
@@ -5846,20 +5254,20 @@ class ChatToAlliesCommandClass : public CommandClass
 class DeleteWaypointCommandClass : public CommandClass
 {
 	public:
-		virtual char const * Get_Unique_Name(void) const {
+		virtual char const * Get_Unique_Name(void) const override {
 			return("DeleteWaypoint");
 		}
-		virtual char const * Get_Display_Name(void) const {
+		virtual char const * Get_Display_Name(void) const override {
 			return(Fetch_String(TXT_DEL_WAYPOINT));
 		}
-		virtual char const * Get_Category(void) const {
+		virtual char const * Get_Category(void) const override {
 			return(Fetch_String((TXT_INTERFACE)));
 		}
-		virtual char const * Get_Description(void) const {
+		virtual char const * Get_Description(void) const override {
 			return(Fetch_String(TXT_DEL_WAYPOINT_DESC));
 		}
 
-		virtual void Execute(void) const {
+		virtual void Execute(void) const override {
 			WaypointClass * waypoint = Map.DraggedWaypoint;
 			bool held = (waypoint != NULL);
 
@@ -5970,7 +5378,7 @@ static void Init_Commands(void)
 
 	AllCommands.Add(new CenterREventCommandClass);
 
-	AllCommands.Add(new ToggleRadarCommandClass);
+	AllCommands.Add(new DiplomacyCommandClass);
 	AllCommands.Add(new TogglePowerCommandClass);
 	AllCommands.Add(new ToggleSellCommandClass);
 	AllCommands.Add(new ToggleRepairCommandClass);
@@ -5978,6 +5386,7 @@ static void Init_Commands(void)
 	AllCommands.Add(new SelectViewCommandClass);
 
 	AllCommands.Add(new AllianceCommandClass);
+	AllCommands.Add(new GrantControlCommandClass);
 
 	AllCommands.Add(new CenterBaseCommandClass);
 	AllCommands.Add(new CenterViewCommandClass);
@@ -6069,6 +5478,8 @@ static void Init_Commands(void)
 
 	AllCommands.Add(new QuickSaveCommandClass);
 	AllCommands.Add(new QuickLoadCommandClass);
+	AllCommands.Add(new IncreaseGameSpeedCommandClass);
+	AllCommands.Add(new DecreaseGameSpeedCommandClass);	
 
 	const CommandClass * chatallcmd = new ChatToAllCommandClass;
 	AllCommands.Add(chatallcmd);
@@ -6080,17 +5491,6 @@ static void Init_Commands(void)
 	AllCommands.Add(delwpcmd);
 
 	Init_Hotkeys();
-
-	for (int i = HotkeyCommands.Count() - 1; i >= 0; i--) {
-		int id = HotkeyCommands.Fetch_ID_By_Position(i);
-		int vk = id & 0xFF;
-		if (vk >= VK_LEFT && vk <= VK_DOWN) {
-			const CommandClass * cmd = HotkeyCommands.Fetch_By_Position(i);
-			if (cmd != NULL && strstr(cmd->Get_Unique_Name(), "Sidebar") != NULL) {
-				HotkeyCommands.Remove_Index(id);
-			}
-		}
-	}
 
 	if (HotkeyCommands.Is_Present(KN_DELETE)) {
 		HotkeyCommands.Remove_Index(KN_DELETE);
@@ -6110,7 +5510,9 @@ static void Init_Commands(void)
 /// <summary>
 /// Binds the game commands to the keys named in KEYBOARD.INI.
 /// This routine throws the current key assignments away and rebuilds them from the
-/// player's keyboard file, matching each entry against a command's unique name.
+/// player's keyboard file, matching each entry against a command's unique name. A
+/// ToggleRadar entry, from before the radar's player list was retired, binds Diplomacy. When
+/// the file binds one key more than once, the first entry for it is used.
 /// </summary>
 /// <returns>bool; Was the keyboard file loaded?</returns>
 /// <remarks>The command list must already be built before calling this routine.</remarks>
@@ -6127,17 +5529,19 @@ bool Init_Hotkeys(void)
 			const char *entry = ini.Get_Entry("Hotkey", index);
 			int id = ini.Get_Int("Hotkey", entry, 0);
 			const CommandClass *command = NULL;
+			char const * name = (strcmp(entry, "ToggleRadar") == 0) ? "Diplomacy" : entry;
 
 			for (int cindex = 0; cindex < AllCommands.Count(); cindex++) {
-				if (strcmp(AllCommands[cindex]->Get_Unique_Name(), entry) == 0) {
+				if (strcmp(AllCommands[cindex]->Get_Unique_Name(), name) == 0) {
 					command = AllCommands[cindex];
 					break;
 				}
 			}
 
 			if ((command != NULL) && (id != 0)) {
-				int vk = id & 0xFF;
-				if (vk >= VK_LEFT && vk <= VK_DOWN && strstr(command->Get_Unique_Name(), "Sidebar") != NULL) {
+				// A key bound twice, as when a file keeps ToggleRadar beside Diplomacy, keeps its first binding.
+				if (HotkeyCommands.Is_Present(id)) {
+					DebugString("KEYBOARD.INI binds key %d again, to %s; the earlier binding stands.\n", id, entry);
 					continue;
 				}
 				HotkeyCommands.Add_Index(id, command);
@@ -6297,7 +5701,7 @@ void Delete_All_Objects(void)
 	}
 	Process_Deferred_Deletion();
 	while (Bullets.Count()) {
-		Bullets[0]->Release();
+		delete Bullets[0];
 	}
 	Process_Deferred_Deletion();
 	while (Objects.Count()) {
@@ -6383,7 +5787,12 @@ void Delete_All_Objects(void)
 	Process_Deferred_Deletion();
 
 	LaserDrawClass::All_Clear();
+	IonBlastClass::Delete_All();
+	MoveFlashClass::Clear_All();
 
+	while (Campaigns.Count()) {
+		delete Campaigns[0];
+	}
 	while (AbstractTypes.Count()) {
 		delete AbstractTypes[0];
 	}
@@ -6454,9 +5863,9 @@ void Init_Theater(TheaterType theater)
 	/*
 	**	Unload old mixfiles, and cache the new ones
 	*/
-	wsprintf(fullname, "%s.MIX", data.Root.c_str());
-	wsprintf(isofullname, "%s.MIX", data.IsoRoot.c_str());
-	wsprintf(shortname, "%s.MIX", data.Suffix.c_str());
+	snprintf(fullname, sizeof(fullname), "%s.MIX", data.Root.c_str());
+	snprintf(isofullname, sizeof(isofullname), "%s.MIX", data.IsoRoot.c_str());
+	snprintf(shortname, sizeof(shortname), "%s.MIX", data.Suffix.c_str());
 
 	DebugString("Init theater %s\n", data.Name());
 
@@ -6492,7 +5901,7 @@ void Init_Theater(TheaterType theater)
 		**	Load the custom palette associated with this theater.
 		**	The fading palettes will have to be generated as well.
 		*/
-		wsprintf(fullname, "%s.PAL", data.Root.c_str());
+		snprintf(fullname, sizeof(fullname), "%s.PAL", data.Root.c_str());
 
 		unsigned char * ptr = (unsigned char *)MFCD::Retrieve(fullname);
 
@@ -6516,7 +5925,7 @@ void Init_Theater(TheaterType theater)
 
 		if (!data.Suffix.empty()) {
 			char palname[_MAX_PATH];
-			wsprintf(palname, "UNIT%s.PAL", data.Suffix.c_str());
+			snprintf(palname, sizeof(palname), "UNIT%s.PAL", data.Suffix.c_str());
 			unitpal = (PaletteClass *)MFCD::Retrieve(palname);
 		}
 
@@ -6554,6 +5963,38 @@ void Init_Theater(TheaterType theater)
 }
 
 
+// The side's archives in the order they were mounted, which is also their search order.
+static std::vector<MFCD *> SideMixfiles;
+static bool SideMixfilesFirst = false;
+
+
+/// <summary>
+/// Mounts a side archive so that it is searched after the patch and expansion archives
+/// mounted at startup and before every other archive, behind the side archives mounted
+/// before it.
+/// </summary>
+static MFCD * Mount_Side_Mixfile(char const * name)
+{
+	MFCD * anchor = NULL;
+	for (int index = (int)SideMixfiles.size() - 1; anchor == NULL && index >= 0; index--) {
+		if (SideMixfiles[index]->Is_Valid()) {
+			anchor = SideMixfiles[index];
+		}
+	}
+	for (int index = ExpandMix.Count() - 1; anchor == NULL && index >= 0; index--) {
+		if (ExpandMix[index]->Is_Valid()) {
+			anchor = ExpandMix[index];
+		}
+	}
+
+	MFCD * mix = new MFCD(name, &FastKey);
+	mix->Search_After(anchor);
+	SideMixfiles.push_back(mix);
+	SideMixfilesFirst = true;
+	return(mix);
+}
+
+
 /// <summary>
 /// Prepares the art and data mixfiles for the specified side.
 /// This routine is called whenever the side being played changes. It releases the previous
@@ -6561,7 +6002,7 @@ void Init_Theater(TheaterType theater)
 /// and then lets the map rebuild whatever it keeps on a per house basis.
 /// </summary>
 /// <param name="side">The side whose archives should be made available.</param>
-/// <returns>bool; Were all of the required archives for the side found?</returns>
+/// <returns>bool; Was the side's SIDEC archive found?</returns>
 bool Prep_For_Side(SideType side)
 {
 	int id;
@@ -6569,6 +6010,8 @@ bool Prep_For_Side(SideType side)
 	int index;
 
 	DebugString("Preparing Mixfiles for Side %02d.\n", side);
+
+	SideMixfiles.clear();
 
 	if (SideCMix != NULL) {
 		DebugString("     Releasing %s\n", SideCMix->Filename);
@@ -6602,7 +6045,7 @@ bool Prep_For_Side(SideType side)
 			if (CCFileClass(name).Is_Available()) {
 
 				DebugString("     Initializing %s\n", name);
-				MFCD * mix = new MFCD(name, &FastKey);
+				MFCD * mix = Mount_Side_Mixfile(name);
 				ExpandSideMix.Add(mix);
 				mix->Cache();
 			}
@@ -6613,7 +6056,7 @@ bool Prep_For_Side(SideType side)
 	DebugString("     Initializing %s\n", name);
 
 	if (CCFileClass(name).Is_Available()) {
-		SideCMix = new MFCD(name, &FastKey);
+		SideCMix = Mount_Side_Mixfile(name);
 	}
 
 	if (SideCMix == NULL) {
@@ -6630,43 +6073,73 @@ bool Prep_For_Side(SideType side)
 			if (CCFileClass(name).Is_Available()) {
 
 				DebugString("     Initializing %s\n", name);
-				MFCD *mix = new MFCD(name, &FastKey);
+				MFCD * mix = Mount_Side_Mixfile(name);
 				ExpandSideMix.Add(mix);
 			}
 		}
 	}
 
 	sprintf(name, "SIDENC%02d.MIX", id);
-	DebugString("     Initilizing %s\n", name);
+	DebugString("     Initializing %s\n", name);
 
 	if (CCFileClass(name).Is_Available()) {
-		SideNCMix = new MFCD(name, &FastKey);
+		SideNCMix = Mount_Side_Mixfile(name);
 	}
 
 	if (Session.Type == GAME_NORMAL) {
 
-		if (Addon_Enabled(ADDON_ANY) == false) {
-			sprintf(name, "SIDECD%02d.MIX", id);
-		} else {
+		if (Addon_Enabled(ADDON_ANY) == true) {
 			sprintf(name, "E%02dSCD%02d.MIX", Get_Required_Addon(), id);
+
+			DebugString("     Initializing %s\n", name);
+			if (CCFileClass(name).Is_Available()) {
+				SideCDMix = Mount_Side_Mixfile(name);
+			}
 		}
 
-		DebugString("     Initilizing %s\n", name);
-		if (CCFileClass(name).Is_Available()) {
-			SideCDMix = new MFCD(name, &FastKey);
-		}
+		// An installation may keep the expansion's copies in the base archive instead.
 		if (SideCDMix == NULL) {
-			DebugString("     FAILED!\n");
-			return(false);
+			sprintf(name, "SIDECD%02d.MIX", id);
+
+			DebugString("     Initializing %s\n", name);
+			if (CCFileClass(name).Is_Available()) {
+				SideCDMix = Mount_Side_Mixfile(name);
+			}
+		}
+
+		if (SideCDMix == NULL) {
+			DebugString("     Not found\n");
 		}
 	}
 
-	// A side archive may carry its own copy of the file.
-	UIControls.Read_INI_File("UI.INI", true);
+	UIControls.Read_INI_File(DeploymentConfig.UIFile.c_str(), true);
+	UI_On_Archives_Change(side);
 
 	Map.Init_For_House();
 
 	return(true);
+}
+
+
+/// <summary>
+/// Clears the player's side when a match ends or a scenario fails to start. The side's archives
+/// stay mounted until the next side is prepared, but move behind every archive mounted so far,
+/// and the interface drops the side's style sheet and reads its files again. Does nothing when
+/// no side's archives are searched first.
+/// </summary>
+void Prep_For_No_Side(void)
+{
+	if (!SideMixfilesFirst) {
+		return;
+	}
+	SideMixfilesFirst = false;
+
+	for (MFCD * mix : SideMixfiles) {
+		mix->Search_Last();
+	}
+
+	UIControls.Read_INI_File(DeploymentConfig.UIFile.c_str(), true);
+	UI_On_Archives_Change(SIDE_NONE);
 }
 
 
@@ -6715,7 +6188,7 @@ bool Prep_Speech_For_Side(SideType side)
 	}
 
 	sprintf(name, "SPEECH%02d.MIX", id);
-	DebugString("     Initilizing %s\n", name);
+	DebugString("     Initializing %s\n", name);
 	if (CCFileClass(name).Is_Available()) {
 		SpeechMix = new MFCD(name, &FastKey);
 	}
@@ -6764,11 +6237,11 @@ SideType Prep_Speech_For_Side_Or_First(SideType side)
 /// <summary>
 /// Fetches the theme to play behind the main menu.
 /// </summary>
-/// <returns>Returns with the theme to play, favoring the expansion's own music whenever the
-/// expansion is installed.</returns>
+/// <returns>Returns with the theme to play, favoring the expansion's own music while the
+/// expansion is running.</returns>
 ThemeType Fetch_Main_Menu_Theme(void)
 {
-	if (Addon_Installed(ADDON_FIRESTORM)) {
+	if (Addon_Enabled(ADDON_FIRESTORM)) {
 		ThemeType theme = Theme.From_Name("FSMENU");
 		if (theme != THEME_NONE) {
 			return(theme);
@@ -6857,7 +6330,7 @@ int New_Main_Menu(void)
 	int selection = newmenu->Process_Game_Select();
 
 	if (selection == NSEL_OLD_MENU) {
-		return(Main_Menu(TIMER_MINUTE));
+		return(Main_Menu());
 	}
 
 	switch (selection) {
@@ -6868,7 +6341,6 @@ int New_Main_Menu(void)
 			return(SEL_LOAD_GAME);
 
 		case NSEL_LAN:
-			{ FILE *lf = fopen("/tmp/opents_lan.log","a"); if (lf){fprintf(lf,"[LAN] New_Main_Menu: NSEL_LAN selected\n");fflush(lf);fclose(lf);} }
 			Session.Type = GAME_IPX;
 			break;
 

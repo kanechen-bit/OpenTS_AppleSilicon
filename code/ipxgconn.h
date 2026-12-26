@@ -128,6 +128,11 @@ class IPXGlobalConnClass : public IPXConnClass
 			COMMAND_AND_CONQUER2 = 0xaa02, /// TS
 			COMMAND_AND_CONQUER1 = 0xaa01, /// TD
 			COMMAND_AND_CONQUER0 = 0xaa00, /// RA
+
+			// Raise this at most once per release cycle, when the cycle first changes a global
+			// channel packet, the event table, or what a network game computes; later changes
+			// in the same cycle raise GameVersionSerial (saveload.cpp) instead.
+			OPENTS = 0x4f03,
 		};
 
 		//.....................................................................
@@ -166,6 +171,8 @@ class IPXGlobalConnClass : public IPXConnClass
 		// stored in the extra buffer within the Queue.
 		//.....................................................................
 		virtual int Send (char *buf, int buflen, void *extrabuf, int extralen) override;
+		virtual bool Adaptive_Timing_Enabled(void) const override {return(false);}
+
 		//.....................................................................
 		// This routine is overloaded from SequencedConnClass, because the
 		// Global Connection needs to ACK its packets differently from the

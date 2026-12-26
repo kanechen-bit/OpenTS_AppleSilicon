@@ -1,12 +1,14 @@
 ---
 key: IsScoreShuffle
-summary: Picks the next score at random rather than taking the list in order.
+summary: Picks the next music track at random rather than taking the list in order.
 see_also: [IsScoreRepeat, ScoreVolume]
 when_omitted:
   kind: value
-  value: "no"
+  value: "yes"
 ---
 
-When a score ends and a successor is wanted, the flag decides how one is found. Set, a score is drawn at random from the whole list and redrawn until it is one the game currently allows and is not the score that just finished, so the same score never plays twice in a row; a thousand fruitless draws fall back to the first score in the list. Clear, the list is walked forward from the score that just finished, wrapping around at the end.
+`IsScoreShuffle=yes` picks each next music track at random from the tracks the game currently allows. It picks the track that just ended only when no other track is allowed, and plays nothing when no track is allowed at all. With shuffle off, the game plays the allowed tracks in list order, starting after the track that just ended and wrapping around at the end.
 
-The choice is only reached for a score that is not repeating. [`IsScoreRepeat`](/keys/isscorerepeat/) covers that, and the interlock the sound options dialog puts between the two.
+[Choosing the next track](/systems/music/#choosing-the-next-track) lists what makes a track allowed.
+
+While [`IsScoreRepeat`](/keys/isscorerepeat/) is on, a track that ends plays again, so shuffle chooses only a track that starts after silence. That page also covers how the sound options dialog keeps the two apart.

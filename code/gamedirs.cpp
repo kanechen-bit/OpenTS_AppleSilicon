@@ -16,6 +16,8 @@
 
 #include <algorithm>
 #include <cstring>
+#include <filesystem>
+#include <windows.h>
 
 /*
  * The directories the command line named. Empty means the game's own directory, so an
@@ -28,6 +30,8 @@ static std::string UserDirectory;
  * The folder saved games are kept in, under whichever directory the player's own files go.
  */
 static char const * const SavedGamesFolder = "Saved Games";
+
+static char const * const ScreenshotsFolder = "Screenshots";
 
 
 static std::string Trim_Path(std::string const & path)
@@ -61,7 +65,7 @@ static std::string Terminate_Path(std::string const & path)
 			return(path);
 
 		default:
-			return(path + OPENTS_PATH_SEPARATOR);
+			return(path + (char)std::filesystem::path::preferred_separator);
 	}
 }
 
@@ -268,6 +272,31 @@ std::string User_File_Write_Name(char const * filename)
 
 
 /// <summary>
+/// Names a file the game writes for a launcher. A path that starts at a drive or at a root
+/// folder is used as given; any other is placed as User_File_Write_Name places stats.dmp, in the
+/// user directory when one is set and otherwise in the game's folder.
+/// </summary>
+std::string Launcher_File_Name(char const * path)
+{
+	if (std::filesystem::path(path).has_root_path()) {
+		return(path);
+	}
+
+	return(User_File_Write_Name(path));
+}
+
+
+static std::string Own_Folder_Name(char const * folder, char const * filename)
+{
+	std::string const path = UserDirectory + folder;
+
+	CreateDirectory(path.c_str(), NULL);
+
+	return(path + (char)std::filesystem::path::preferred_separator + filename);
+}
+
+
+/// <summary>
 /// Names a saved game inside the folder they are kept in. The folder is not one of the
 /// searched ones and is created here, so a launcher can browse it before the first save is
 /// written.
@@ -275,11 +304,16 @@ std::string User_File_Write_Name(char const * filename)
 /// <returns>The name to open, delete or scan for.</returns>
 std::string Saved_Game_Name(char const * filename)
 {
-	std::string const folder = UserDirectory + SavedGamesFolder;
+	return(Own_Folder_Name(SavedGamesFolder, filename));
+}
 
-	CreateDirectory(folder.c_str(), NULL);
 
-	return(folder + OPENTS_PATH_SEPARATOR + filename);
+/// <summary>
+/// Names a screen capture inside the Screenshots folder, making the folder on every call.
+/// </summary>
+std::string Screenshot_Name(char const * filename)
+{
+	return(Own_Folder_Name(ScreenshotsFolder, filename));
 }
 
 

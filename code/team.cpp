@@ -70,7 +70,6 @@
  *   _Is_It_Playing -- Determines if unit is active and an initiated team member.              *
  * - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
 
-#define INCLUDE_COM
 #include "always.h"
 
 #include "team.h"
@@ -105,6 +104,7 @@
 #include "swizzle.h"
 #include "tactical.h"
 #include "tag.h"
+#include "tagtype.h"
 #include "target.h"
 #include "taskforc.h"
 #include "teamtype.h"
@@ -119,9 +119,6 @@
 
 #include "target.hh"
 #include "tube.hh"
-
-
-BuildingClass *Pick_Building_With_Property(BuildingTypeClass *type, HouseClass *house, FootClass *unit, TargetPropertyType prop, bool only_enemy);
 
 
 /***********************************************************************************************
@@ -208,6 +205,49 @@ static inline bool _Is_It_Playing(FootClass const * object)
 }
 
 
+bool TeamClass::Any_Member_May_Retaliate(TechnoClass const * source) const
+{
+	for (FootClass const * member = Member; member != NULL; member = member->Member) {
+		if (_Is_It_Playing(member) && member->Has_Weapon_That_May_Hit(source) && member->May_Retaliate_Against(source)) {
+			return(true);
+		}
+	}
+	return(false);
+}
+
+
+/// <summary>
+/// Keeps a member that cannot hit the team's target within the stray distance of the team's
+/// center, guarding when it is there so that it engages what it can hit. A member that has a
+/// target of its own, or is entering, capturing, sabotaging or deploying to fire or has one of
+/// those orders queued, is left alone.
+/// </summary>
+void TeamClass::Keep_Up_With_Team(FootClass * unit) const
+{
+	if (unit->TarCom != NULL || Zone == NULL) {
+		return;
+	}
+
+	auto busy = [unit](MissionType mission) {
+		return(mission == MISSION_ENTER || mission == MISSION_CAPTURE || mission == MISSION_SABOTAGE || (mission == MISSION_UNLOAD && unit->Deploy_To_Fire()));
+	};
+	if (busy(unit->Mission) || busy(unit->MissionQueue)) {
+		return;
+	}
+
+	if (unit->Distance(Zone) > Rule->StrayDistance) {
+		if (unit->NavCom == NULL) {
+			unit->Assign_Mission(MISSION_MOVE);
+			Cell dest = unit->Adjust_Dest(Zone->Center_Coord().As_Cell());
+			unit->Assign_Destination(&Map[dest]);
+		}
+	} else if (unit->Mission != MISSION_GUARD && unit->Mission != MISSION_GUARD_AREA) {
+		unit->Assign_Mission(MISSION_GUARD);
+		unit->Assign_Destination(NULL);
+	}
+}
+
+
 #ifdef _DEBUG
 /***********************************************************************************************
  * TeamClass::Debug_Dump -- Displays debug information about the team.                         *
@@ -265,7 +305,7 @@ void TeamClass::Debug_Dump(MonoClass * mono) const
  * HISTORY:                                                                                    *
  *   09/21/1995 JLB : Created.                                                                 *
  *=============================================================================================*/
-TeamClass::TeamClass(TeamTypeClass const * type, HouseClass * owner, void * unknown) :
+TeamClass::TeamClass(TeamTypeClass const * type, HouseClass * owner) :
 	BASECLASS(),
 	Class((TeamTypeClass *)type),
 	House(owner),
@@ -293,7 +333,6 @@ TeamClass::TeamClass(TeamTypeClass const * type, HouseClass * owner, void * unkn
 	Member(0),
 	Script(NULL),
 	HouseToScout(NULL),
-	UnusedPtr1(unknown),
 	CreationFrame(Frame),
 	Tag(NULL),
 	IsDeleteTypeWhenDone(false),
@@ -306,7 +345,6 @@ TeamClass::TeamClass(TeamTypeClass const * type, HouseClass * owner, void * unkn
 	AbstractTypePtrTracker.Add(this);
 	TagPtrTracker.Add(this);
 	ObjectPtrTracker.Add(this);
-	NeuronPtrTracker.Add(this);
 
 	memset(Quantity, 0, sizeof(Quantity));
 	if (Class != NULL) {
@@ -385,7 +423,6 @@ TeamClass::~TeamClass(void)
 	}
 	Detach_This_From_All(this);
 
-	NeuronPtrTracker.Delete(this);
 	ObjectPtrTracker.Delete(this);
 	AbstractTypePtrTracker.Delete(this);
 	TagPtrTracker.Delete(this);
@@ -1005,7 +1042,7 @@ bool TeamClass::Can_Add(FootClass * obj, int & typeindex) const
 	/*
 	**	Aircraft that have no ammo for their weapons cannot be recruited into a team.
 	*/
-	if (obj->RTTI == RTTI_AIRCRAFT && obj->PrimaryWeapon != NULL && !obj->Ammo) {
+	if (obj->RTTI == RTTI_AIRCRAFT && obj->PrimaryWeapon != NULL && !obj->Has_Ammo_Remaining()) {
 		return(false);
 	}
 
@@ -1390,10 +1427,6 @@ void TeamClass::Detach(AbstractClass const * target, bool all)
 		ClosestMember = NULL;
 	}
 
-	if ((AbstractClass *)UnusedPtr1 == target) {
-		UnusedPtr1 = NULL;
-	}
-
 	if (HouseToScout == target) {
 		HouseToScout = NULL;
 	}
@@ -1634,7 +1667,7 @@ void TeamClass::Took_Damage(FootClass * , ResultType result, TechnoClass * sourc
 					/*
 					**	Don't change target to aggressor if the aggressor cannot normally be attacked.
 					*/
-					if (source->RTTI == RTTI_AIRCRAFT) {
+					if (source->RTTI == RTTI_AIRCRAFT || !Any_Member_May_Retaliate(source)) {
 						return;
 					}
 
@@ -1675,6 +1708,7 @@ void TeamClass::Coordinate_Attack(void)
 	if (Target == NULL) {
 		Target = MissionTarget;
 	}
+	bool const overridden = MissionTarget != NULL && Target != MissionTarget;
 
 	/*
 	**	Check if they're attacking a cell.  If the contents of the cell are
@@ -1697,16 +1731,26 @@ void TeamClass::Coordinate_Attack(void)
 
 		TeamMissionClass mission = Script->Get_Current_Mission();
 		bool has_attacker = false;
+		bool has_engaging_member = false;
+		bool skipped_member = false;
 		FootClass * unit = Member;
 		while (unit != NULL) {
 
 			Coordinate_Conscript(unit);
 
 			if (_Is_It_Playing(unit)) {
+				bool engages = false;
 				if (mission.Mission == TMISSION_SPY && unit->RTTI == RTTI_INFANTRY && ((InfantryClass *)unit)->Class->IsCapture) {
 					unit->Assign_Mission(MISSION_CAPTURE);
 					unit->Assign_Target(Target);
+					engages = true;
+				} else if (unit->May_Never_Hit(Target)) {
+					skipped_member = true;
+					Keep_Up_With_Team(unit);
+					unit = unit->Member;
+					continue;
 				} else {
+					engages = unit->Has_Weapon_That_May_Hit(Target) || unit->Engages_Without_Firing(Target);
 					if (unit->Mission != MISSION_ATTACK && unit->Mission != MISSION_ENTER && unit->Mission != MISSION_CAPTURE && (unit->Mission != MISSION_UNLOAD || !unit->Deploy_To_Fire())) {
 						unit->Transmit_Message(RADIO_OVER_OUT);
 						unit->Assign_Mission(MISSION_ATTACK);
@@ -1719,14 +1763,24 @@ void TeamClass::Coordinate_Attack(void)
 					unit->Assign_Target(Target);
 				}
 
-				if (unit->RTTI != RTTI_AIRCRAFT || unit->PrimaryWeapon == NULL || unit->Ammo > 0) {
+				if (unit->RTTI != RTTI_AIRCRAFT || unit->PrimaryWeapon == NULL || unit->Has_Ammo_Remaining()) {
 					has_attacker = true;
+					has_engaging_member = has_engaging_member || engages;
 				}
 			}
 
 			unit = unit->Member;
 		}
-		if (!has_attacker) {
+
+		// Unarmed members keep the team on a target only when no member had to be skipped, and a
+		// target that replaced the mission target gives way to it again.
+		if (skipped_member && !has_engaging_member) {
+			if (overridden) {
+				Target = MissionTarget;
+			} else {
+				IsNextMission = true;
+			}
+		} else if (!has_attacker) {
 			IsNextMission = true;
 		}
 	}
@@ -2210,40 +2264,20 @@ void TeamClass::Scan_Limit(void)
 }
 
 
-/***********************************************************************************************
- * TeamClass::Fetch_A_Leader -- Looks for a suitable leader member of the team.                *
- *                                                                                             *
- *    This will scan through the team members looking for one that is suitable as a leader     *
- *    type. A team can sometimes contain limboed or unarmed members. These members are not     *
- *    suitable for leadership roles.                                                           *
- *                                                                                             *
- * INPUT:   none                                                                               *
- *                                                                                             *
- * OUTPUT:  Returns with a suitable leader type unit.                                          *
- *                                                                                             *
- * WARNINGS:   none                                                                            *
- *                                                                                             *
- * HISTORY:                                                                                    *
- *   08/27/1996 JLB : Created.                                                                 *
- *=============================================================================================*/
+/// <summary>
+/// Picks the member that leads the team: the playing member with the highest LeadershipRating=,
+/// the earliest in the member list on a tie. With no playing member it is the first member.
+/// </summary>
+/// <returns>The leader; NULL only for a team with no members.</returns>
 FootClass * TeamClass::Fetch_A_Leader(void) const
 {
-	FootClass * leader = Member;
-
-	/*
-	**	Scan through the team members trying to find one that is an active member and
-	**	is equipped with a weapon.
-	*/
-	while (leader != NULL) {
-		if (_Is_It_Playing(leader) /*&& leader->Is_Weapon_Equipped()*/) break;
-		leader = leader->Member;
+	FootClass * leader = NULL;
+	for (FootClass * member = Member; member != NULL; member = member->Member) {
+		if (_Is_It_Playing(member) && (leader == NULL || member->TClass->LeadershipRating > leader->TClass->LeadershipRating)) {
+			leader = member;
+		}
 	}
 
-	/*
-	**	If no suitable leader was found, then just return with the first conveniently
-	**	accessable team member. This presumes that some member is better than no member
-	**	at all.
-	*/
 	if (leader == NULL) {
 		leader = Member;
 	}
@@ -2268,7 +2302,6 @@ void TeamClass::Serialize(SaveStreamClass & stream)
 	stream.Serialize(ClosestMember);
 	stream.Serialize(MissionTarget);
 	stream.Serialize(Target);
-	// UnusedPtr1 -- untyped, so it carries no swizzle identity, and nothing reads it.
 	stream.Serialize(Total);
 	stream.Serialize(Risk);
 	stream.Serialize(CreationFrame);
@@ -2296,18 +2329,9 @@ void TeamClass::Serialize(SaveStreamClass & stream)
 }
 
 
-/// <summary>
-/// Fetches the class identifier of this object.
-/// This routine is part of the persistence contract and is what allows the save game loader
-/// to recognize a team when it reads one back in.
-/// </summary>
-/// <param name="retval">Pointer to the identifier to fill in.</param>
-/// <returns>Returns with S_OK, or E_POINTER if no destination was supplied.</returns>
-HRESULT STDMETHODCALLTYPE TeamClass::GetClassID(CLSID * retval)
+ClassID TeamClass::Class_ID(void) const
 {
-	if (retval == NULL) return(E_POINTER);
-	*retval = CLSID_TeamClass;
-	return(S_OK);
+	return(ClassID_TeamClass);
 }
 
 
@@ -2320,28 +2344,28 @@ void TeamClass::Compute_CRC(CRCEngine & crc) const
 {
 	BASECLASS::Compute_CRC(crc);
 
-	crc(Class->Fetch_ID());
-
+	crc(Class->HeapID);
+	// A script is never given an ID, so its type's heap position is hashed, or -1 for none.
+	crc(Script != NULL && Script->Class_Of() != NULL ? Script->Class_Of()->Fetch_Heap_ID() : -1);
 	crc(House->Fetch_ID());
-
+	if (HouseToScout != NULL) crc(HouseToScout->Fetch_ID());
+	if (Zone != NULL) crc(Zone->Fetch_ID());
 	if (ClosestMember != NULL) {
 		crc(ClosestMember->Fetch_ID());
 	}
-
+	if (MissionTarget != NULL) crc(MissionTarget->Fetch_ID());
+	if (Target != NULL) crc(Target->Fetch_ID());
 	crc(Total);
 	crc(Risk);
-
+	crc(CreationFrame);
 	if (Member != NULL) {
 		crc(Member->Fetch_ID());
 	}
-
 	crc((int)TimeOut);
 	crc((int)SuspendTimer);
-
-	if (Tag != NULL) {
-		crc(Tag->Fetch_ID());
-	}
-
+	// A tag is never given an ID, so its type's heap position is hashed, or -1 for none.
+	crc(Tag != NULL ? Tag->Class->Fetch_Heap_ID() : -1);
+	crc(IsDeleteTypeWhenDone);
 	crc(IsForcedActive);
 	crc(IsHasBeen);
 	crc(IsFullStrength);
@@ -2354,8 +2378,10 @@ void TeamClass::Compute_CRC(CRCEngine & crc) const
 	crc(IsNextMission);
 	crc(IsLeaveMap);
 	crc(Suspended);
-
-	crc(Quantity, sizeof(Quantity));
+	crc(Succeeded);
+	for (int i = 0; i < ARRAY_SIZE(Quantity); i++) {
+		crc(Quantity[i]);
+	}
 }
 
 
@@ -2650,12 +2676,6 @@ void TeamClass::TMission_SCRIPT(TeamMissionClass * mission, bool)
 void TeamClass::TMission_ATTACK(TeamMissionClass * mission, bool)
 {
 	if (MissionTarget == NULL && Member != NULL) {
-
-		/*
-		**	Pick a team leader that has a weapon. Only in the case of no
-		**	team members having any weapons, will a member without a weapon
-		**	be chosen.
-		*/
 		FootClass const * candidate = Fetch_A_Leader();
 
 		/*
@@ -2739,7 +2759,7 @@ void TeamClass::TMission_LOAD(TeamMissionClass * mission, bool)
 	** only be one transport in the team.
 	*/
 	while (unit != NULL) {
-		if (unit->Techno_Type_Class()->Max_Passengers() > 0 && unit->Cargo.How_Many() < unit->Techno_Type_Class()->Max_Passengers()) {
+		if (unit->Techno_Type_Class()->Max_Passengers() > 0 && unit->Cargo.Total_Size() < unit->Techno_Type_Class()->Max_Passengers()) {
 			if ((!transportisaircraft && unit->Fetch_RTTI() == RTTI_UNIT) || (transportisaircraft && unit->Fetch_RTTI() == RTTI_AIRCRAFT)) {
 				trans = unit;
 				break;
@@ -3019,7 +3039,7 @@ void TeamClass::TMission_HOUND_DOG(TeamMissionClass * mission, bool)
 					unit->Assign_Target(NULL);
 				}
 				if (trgt->TarCom != NULL) {
-					if (!unit->Locomotion->Is_Moving() && unit->Is_Weapon_Equipped() && unit->Mission == MISSION_GUARD) {
+					if (!unit->Locomotion->Is_Moving() && unit->Is_Weapon_Equipped() && unit->Mission == MISSION_GUARD && !unit->May_Never_Hit(trgt->TarCom)) {
 						unit->Assign_Mission(MISSION_ATTACK);
 						unit->Assign_Target(trgt->TarCom);
 					}
@@ -3342,22 +3362,32 @@ void TeamClass::TMission_CENTER_VIEWPOINT(TeamMissionClass * mission, bool)
 
 /// <summary>
 /// Handles the reshroud map team mission.
-/// This routine draws the shroud back over the entire map.
+/// This routine draws the shroud back over the entire map for every player, except one who
+/// sees the whole map.
 /// </summary>
 void TeamClass::TMission_RESHROUD(TeamMissionClass * mission, bool)
 {
-	Map.Shroud_The_Map();
+	for (int index = 0; index < Houses.Count(); index++) {
+		HouseClass * house = Houses[index];
+		if (house->Is_Player_View() && !house->Sees_Whole_Map()) {
+			Map.Shroud_The_Map(house);
+		}
+	}
 	IsNextMission = true;
 }
 
 
 /// <summary>
 /// Handles the reveal map team mission.
-/// This routine lifts the shroud from the entire map.
+/// This routine lifts the shroud from the entire map for every player.
 /// </summary>
 void TeamClass::TMission_REVEAL(TeamMissionClass * mission, bool)
 {
-	Map.Reveal_The_Map();
+	for (int index = 0; index < Houses.Count(); index++) {
+		if (Houses[index]->Is_Player_View()) {
+			Map.Reveal_The_Map(Houses[index]);
+		}
+	}
 	IsNextMission = true;
 }
 
@@ -3371,7 +3401,7 @@ void TeamClass::TMission_FULLY_LOADED(TeamMissionClass * mission, bool)
 {
 	FootClass *unit = Member;
 	while (unit != NULL) {
-		if (unit->TClass->Max_Passengers() > unit->Cargo.How_Many()) {
+		if (unit->TClass->Max_Passengers() > unit->Cargo.Total_Size()) {
 			return;
 		}
 		unit = unit->Member;
@@ -3391,7 +3421,7 @@ void TeamClass::TMission_UNLOAD_TRUCK(TeamMissionClass * mission, bool)
 	while (unit != NULL) {
 		if (unit->RTTI == RTTI_UNIT) {
 			if (!strcmpi(unit->TClass->IniName, "TRUCKB")) {
-				((UnitClass *)unit)->Class = UnitTypes[UnitTypeClass::From_Name("TRUCKA")];
+				static_cast<UnitClass *>(unit)->Change_Type(UnitTypes[UnitTypeClass::From_Name("TRUCKA")]);
 			}
 		}
 		unit = unit->Member;
@@ -3411,7 +3441,7 @@ void TeamClass::TMission_LOAD_TRUCK(TeamMissionClass * mission, bool)
 	while (unit != NULL) {
 		if (unit->RTTI == RTTI_UNIT) {
 			if (!strcmpi(unit->TClass->IniName, "TRUCKA")) {
-				((UnitClass *)unit)->Class = UnitTypes[UnitTypeClass::From_Name("TRUCKB")];
+				static_cast<UnitClass *>(unit)->Change_Type(UnitTypes[UnitTypeClass::From_Name("TRUCKB")]);
 			}
 		}
 		unit = unit->Member;
@@ -3439,7 +3469,7 @@ void TeamClass::TMission_ATTACK_BUILDING_WITH_PROPERTY(TeamMissionClass * missio
 				eptr = Houses[unit->House->Enemy];
 			}
 
-			BuildingClass * bptr = Pick_Building_With_Property(btype, eptr, unit, prop, Class->OnlyTargetHouseEnemy);
+			BuildingClass * bptr = Pick_Building_With_Property(btype, eptr, prop);
 			if (bptr != NULL) {
 				Assign_Mission_Target(bptr);
 			}
@@ -3471,7 +3501,7 @@ void TeamClass::TMission_MOVETO_BUILDING_WITH_PROPERTY(TeamMissionClass * missio
 				eptr = Houses[unit->House->Enemy];
 			}
 
-			BuildingClass * bptr = Pick_Building_With_Property(btype, eptr, unit, prop, Class->OnlyTargetHouseEnemy);
+			BuildingClass * bptr = Pick_Building_With_Property(btype, eptr, prop);
 			if (bptr != NULL) {
 				MZoneType mzone = unit->TClass->MZone;
 				Cell cell = bptr->PositionCoord.As_Cell();
@@ -3576,20 +3606,55 @@ void TeamClass::TMission_SCOUT(TeamMissionClass * mission, bool)
 
 
 /// <summary>
+/// Reports whether a member in formation, or an aircraft member, can reach the building or may
+/// target it from its own movement zone as its TargetZoneScan= allows. A team with no such member
+/// can reach every building.
+/// </summary>
+bool TeamClass::Any_Member_May_Reach(BuildingClass const * building) const
+{
+	Cell const cell = building->Center_Coord().As_Cell();
+	bool judged = false;
+
+	for (FootClass const * member = Member; member != NULL; member = member->Member) {
+		if (!_Is_It_Playing(member)) {
+			continue;
+		}
+		judged = true;
+
+		// A burrowing, flying or jumpjet member is sent anywhere, as move orders ignore its zone.
+		TechnoTypeClass const * type = member->TClass;
+		if (type->TargetZoneScan == TZST_ANY || type->IsSubterranean || member->RTTI == RTTI_AIRCRAFT
+			|| (member->RTTI == RTTI_INFANTRY && static_cast<InfantryClass const *>(member)->Class->IsJumpJet)) {
+			return(true);
+		}
+
+		Cell const from = member->Center_Coord().As_Cell();
+		if (Map.Is_Same_Cell_Zone(from, cell, type->MZone, member->IsOnBridge, false, false)) {
+			return(true);
+		}
+		if (type->TargetZoneScan == TZST_INRANGE && member->Can_Target_Outside_Zone(building, Map.Get_Cell_Zone(from, type->MZone, member->IsOnBridge))) {
+			return(true);
+		}
+	}
+	return(!judged);
+}
+
+
+/// <summary>
 /// Finds the building of a type that best satisfies a targeting property.
 /// This routine is used by the building-with-property team missions to decide what the team
 /// should head for. A building belonging to the preferred house always wins over any other
-/// legal candidate.
+/// legal candidate, and with OnlyTargetHouseEnemy= set on the team type nothing else is picked.
+/// A building that no member of the team can reach is skipped. Distances are measured from the
+/// team's first member, which must exist.
 /// </summary>
 /// <param name="type">The building type to search for.</param>
 /// <param name="house">The house whose buildings are preferred.</param>
-/// <param name="unit">The team member the search is being performed on behalf of.</param>
 /// <param name="prop">The property that decides which candidate is the best one.</param>
-/// <param name="only_enemy">Should the search fail rather than settle for a building outside
-/// the preferred house?</param>
 /// <returns>Returns with a pointer to the building picked. Otherwise, NULL is returned.</returns>
-BuildingClass *Pick_Building_With_Property(BuildingTypeClass *type, HouseClass *house, FootClass *unit, TargetPropertyType prop, bool only_enemy)
+BuildingClass * TeamClass::Pick_Building_With_Property(BuildingTypeClass const * type, HouseClass const * house, TargetPropertyType prop) const
 {
+	FootClass const * unit = Member;
 	int best_same_dist = -1;
 	BuildingClass *best_same_ptr = NULL;
 	int best_dist = -1;
@@ -3599,11 +3664,15 @@ BuildingClass *Pick_Building_With_Property(BuildingTypeClass *type, HouseClass *
 
 		BuildingClass *ptr = Buildings[index];
 
+		if (!ptr->IsActive || ptr->IsInLimbo || !ptr->IsDown) {
+			continue;
+		}
+
 		HouseClass *hptr = ptr->House;
 
 		bool same_house = hptr == house;
 
-		if (ptr->Class == type && (same_house || !unit->House->Is_Ally(ptr->House))) {
+		if (ptr->Class == type && (same_house || !unit->House->Is_Ally(ptr->House)) && Any_Member_May_Reach(ptr)) {
 
 			int dist = -1;
 
@@ -3641,7 +3710,7 @@ BuildingClass *Pick_Building_With_Property(BuildingTypeClass *type, HouseClass *
 		return(best_same_ptr);
 	}
 
-	if (!only_enemy) {
+	if (!Class->OnlyTargetHouseEnemy) {
 		return(best_ptr);
 	}
 
@@ -3879,17 +3948,19 @@ void TeamClass::TMission_TALK_BUBBLE(TeamMissionClass * mission, bool first_time
 /// <returns>bool; Is at least one member of the team still armed?</returns>
 bool TeamClass::Ammo_Check(void) const
 {
-	bool r = false;
-
 	FootClass *unit = Member;
 	while (unit != NULL) {
-		if (unit->TClass->MaxAmmo <= 0 || unit->Ammo > 0) {
-			r = true;
-			break;
+		if (unit->TClass->MaxAmmo <= 0) {
+			return(true);
 		}
+
+		if (unit->Has_Ammo_Remaining()) {
+			return(true);
+		}
+
 		unit = unit->Member;
 	}
-	return(r);
+	return(false);
 }
 
 

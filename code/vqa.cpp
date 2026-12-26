@@ -21,6 +21,7 @@
 #include "goptions.h"
 #include "mixfile.h"
 #include "movies.h"
+#include "sdl/sdlwindow.h"
 #include "session.h"
 #include "unvqtblc.h"
 #include "vector.h"
@@ -32,52 +33,22 @@
 // lib includes here.
 #include "audio/audiomovie.h"
 
+#include <chrono>
+#include <thread>
 #include <unvq.h>
 #include <vqaplay.h>
 #include <vqaplayp.h>
 
-// OpenTS diag probe (temporary, remove before clean build):
-extern void Movie_Diag(char const * fmt, ...);
-
-#if defined(__clang__)
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Wshorten-64-to-32"
-// OpenTS 64-bit port note: every -Wshorten-64-to-32 site in this translation
-// unit was individually reviewed. Frame counts fit in int, image strides are
-// bufwidth*4, and file offsets/sizes are < 2 GB, so the implicit truncation of
-// those bounded *values* is lossless.
-//
-// That reasoning does NOT extend to pointers, and an earlier revision of this
-// note claimed it did: it described a "(int)(long)pointer truncation" as
-// "self-correcting", which is not a property a pointer has. Win32's int is
-// pointer width, so the cast is inert there -- which is exactly why the spelling
-// survived review -- but under LP64 it discards the upper half of the address.
-// The failure then surfaces inside memset, far away from the cast that caused
-// it. Pointers travelling through the VQA_H_FUNC handler contract must be cast
-// to `long`, never `int`. See OpenTS-Phase0-64bit-Audit.md, "VQALib codec
-// triage".
-#endif
-
 DynamicVectorClass<VQHandle *> IngameVQ;
 
-long __cdecl VQAMixFileHandler(VQAHandle * vqa, long action, void * buffer, long nbytes);
-long __cdecl VQACCFileHandler(VQAHandle * vqa, long action, void * buffer, long nbytes);
-long __cdecl VQAEventHandler(VQAHandle * vqa, long action, void * buffer, long nbytes);
-long __cdecl VQAMemoryHandler(VQAHandle * vqa, long action, void * buffer, long nbytes);
+intptr_t __cdecl VQAMixFileHandler(VQAHandle * vqa, long action, void * buffer, long nbytes);
+intptr_t __cdecl VQACCFileHandler(VQAHandle * vqa, long action, void * buffer, long nbytes);
+intptr_t __cdecl VQAEventHandler(VQAHandle * vqa, long action, void * buffer, long nbytes);
+intptr_t __cdecl VQAMemoryHandler(VQAHandle * vqa, long action, void * buffer, long nbytes);
 
-bool VQA_Message_Handler(void)
+void VQA_Message_Handler(void)
 {
-	MSG msg;
-
-	if (PeekMessage(&msg, NULL, 0, 0, PM_NOREMOVE)) {
-		if (GetMessage(&msg, NULL, 0, 0)) {
-			TranslateMessage(&msg);
-			DispatchMessage(&msg);
-		} else {
-			return(false);
-		}
-	}
-	return(true);
+	Main_Window_Pump_Events();
 }
 
 
@@ -321,7 +292,7 @@ long VQAClass::CacheHandler(long action, void * buffer, long nbytes)
 			break;
 
 		case VQACMD_SEEK:
-			switch ((int)buffer) {
+			switch ((int)(intptr_t)buffer) {
 				case 1:
 					Cache.file_buffer_pos += nbytes;
 					rc = 0;
@@ -371,9 +342,7 @@ bool VQAClass::Open_And_Load_Buffers(void)
 	// Open the VQA file, allocate the buffers for this VQ instance, and pre-
 	// load the buffers.
 	//
-	long vqa_open_rc = VQA_Open(Filename, &Config, &Handle);
-	if (vqa_open_rc != VQAERR_NONE) {
-		Movie_Diag("VQA_Open FAILED for '%s' rc=%ld\n", Filename, vqa_open_rc);
+	if (VQA_Open(Filename, &Config, &Handle) != VQAERR_NONE) {
 		IsOpen = false;
 		return(false);
 	}
@@ -535,7 +504,6 @@ int VQAClass::Play_VQA(int last_frame_to_play, bool nobreakout)
 	// Play frames until the last desired frame is drawn or breakout occurs.
 	//
 	errval = 0;
-	int NotReadyStall = 0;
 
 	while (errval >= VQAERR_OK || errval == VQAERR_NOT_TIME || errval == VQAERR_NOBUFFER || errval == VQAERR_SLEEPING || errval == VQAERR_NONE) {
 		if (brokeout) {
@@ -554,7 +522,7 @@ int VQAClass::Play_VQA(int last_frame_to_play, bool nobreakout)
 
 		if (sleeping == true) {
 			if (!GameInFocus) {
-				Sleep((1000/30));
+				std::this_thread::sleep_for(std::chrono::milliseconds(1000 / 30));
 				continue;
 			} else {
 				sleeping = false;
@@ -569,50 +537,19 @@ int VQAClass::Play_VQA(int last_frame_to_play, bool nobreakout)
 			// Maybe draw another frame.
 			//
 			errval = VQA_Play(Handle, VQAMODE_WALK, 0);
-			{
-				static int g_vqa_probe = 0;
-				if ((++g_vqa_probe % 30) == 1) {
-					extern void Movie_Diag(char const * fmt, ...);
-					Movie_Diag("VQA loop: iter=%d GameInFocus=%d PauseOnFocusLoss=%d IsPaused=%d errval=%d hasCB=%d\n",
-						g_vqa_probe, (int)GameInFocus, (int)PauseOnFocusLoss, (int)IsPaused, errval, (int)(SurfaceDrawCallback!=NULL));
-				}
-			}
 
 			if (errval >= VQAERR_OK) {
 				if (SurfaceDrawCallback) {
 					SurfaceDrawCallback();
 				}
-				// If we actually played a frame update the current frame number.
+			}
+
+			// If we actually played a frame update the current frame number.
+			if (errval >= VQAERR_OK) {
 				CurrentFrame = errval;
 				CurrentFrame++;
-				NotReadyStall = 0;
-			} else {
-				/*
-				** The decoder isn't ready to present a frame yet (NOT_TIME / SLEEPING /
-				** NOBUFFER are "call again later" signals). On this port the caller must
-				** yield, or the loop pins the CPU and a broken audio/timer sync can
-				** deadlock the movie -- and therefore the game -- forever. Yield one
-				** frame and bail out if we never make progress.
-				*/
-				if (errval == VQAERR_NOT_TIME || errval == VQAERR_SLEEPING || errval == VQAERR_NOBUFFER) {
-					Sleep(16);
-					if (++NotReadyStall > 500) {
-						brokeout = true;
-						continue;
-					}
-				} else {
-					NotReadyStall = 0;
-				}
 			}
 		} else {
-			{
-				static int g_vqa_skip = 0;
-				if ((++g_vqa_skip % 30) == 1) {
-					extern void Movie_Diag(char const * fmt, ...);
-					Movie_Diag("VQA loop: SLEEPING branch GameInFocus=%d PauseOnFocusLoss=%d IsPaused=%d (iter=%d)\n",
-						(int)GameInFocus, (int)PauseOnFocusLoss, (int)IsPaused, g_vqa_skip);
-				}
-			}
 			if (sleeping == false) {
 				sleeping = true;
 				if (IsOpen && !IsPaused) {
@@ -695,7 +632,7 @@ bool VQAClass::Advance_Frame(bool & finished)
 	}
 
 	if (IsPaused == true) {
-		if (!Session.Play && SpecialDialog == SDLG_NONE && GameInFocus == true) {
+		if (SpecialDialog == SDLG_NONE && GameInFocus == true) {
 			IsPaused = false;
 			DebugString("VQAClass::Advance_Frame() - Unpause\n");
 		}
@@ -883,16 +820,13 @@ long VQAClass::CCFileHandler(long action, void * buffer, long nbytes)
 		**	Any error code returned will be remapped by VQA library into
 		**	VQAERR_READ.
 		*/
-		case VQACMD_READ: {
-			int got = FileHandle.Read(buffer, nbytes);
-			if (got != nbytes) {
-				Movie_Diag("VQA READ SHORT: '%s' want=%ld got=%d (pos=%ld)\n", Filename, nbytes, got, FileHandle.Seek(0, SEEK_CUR));
+		case VQACMD_READ:
+			if (FileHandle.Read(buffer, nbytes) != nbytes) {
 				error = 1;
 			} else {
 				error = 0;
 			}
 			break;
-		}
 
 		/*
 		**	VQACMD_WRITE is analogous to VQACMD_READ.
@@ -914,17 +848,17 @@ long VQAClass::CCFileHandler(long action, void * buffer, long nbytes)
 		**	VQAERR_SEEK.
 		*/
 		case VQACMD_SEEK:
-			error = (FileHandle.Seek(nbytes, (int)buffer) == 0);
+			error = (FileHandle.Seek(nbytes, (int)(intptr_t)buffer) == 0);
 			break;
 
 		case VQACMD_SEEKPEEK:
 			if (nbytes > 0) {
-				error = FileHandle.Seek(nbytes - sizeof(tmp), (int)buffer) == 0;
+				error = FileHandle.Seek(nbytes - sizeof(tmp), (int)(intptr_t)buffer) == 0;
 				if (error == 0) {
 					error = FileHandle.Read(&tmp, sizeof(tmp)) != sizeof(tmp);
 				}
 			} else {
-				error = FileHandle.Seek(nbytes, (int)buffer) == 0;
+				error = FileHandle.Seek(nbytes, (int)(intptr_t)buffer) == 0;
 				if (error == 0) {
 					error = FileHandle.Read(&tmp, sizeof(tmp)) != sizeof(tmp);
 					if (error == 0) {
@@ -971,7 +905,7 @@ long VQAClass::CCFileHandler(long action, void * buffer, long nbytes)
 }
 
 
-long __cdecl VQACCFileHandler(VQAHandle * vqa, long action, void * buffer, long nbytes)
+intptr_t __cdecl VQACCFileHandler(VQAHandle * vqa, long action, void * buffer, long nbytes)
 {
 	VQAHandleP *vqap = (VQAHandleP *)vqa;
 	VQAConfig *config = &vqap->Config;
@@ -999,13 +933,9 @@ long VQAClass::MixFileHandler(long action, void * buffer, long nbytes)
 			MixFileClass * mixfile = NULL;
 			if (MixFileClass::Offset(Filename, NULL, &mixfile, &offset)) {
 				IsFileOpen = FileHandle.Open(mixfile->Filename, FileClass::READ) != 0;
-				long newpos = FileHandle.Seek(offset, SEEK_CUR);
-				error = newpos == 0;
-				Movie_Diag("MFH OPEN: '%s' mix='%s' offset=%d OpenOK=%d newpos=%ld size=%d err=%d\n",
-					Filename, mixfile->Filename, offset, (int)IsFileOpen, newpos, FileHandle.Size(), (int)error);
+				error = FileHandle.Seek(offset, SEEK_CUR) == 0;
 			} else {
 				error = 1;
-				Movie_Diag("MFH OPEN: '%s' MixFileClass::Offset FAILED (file not in any MIX)\n", Filename);
 			}
 			break;
 		}
@@ -1017,16 +947,13 @@ long VQAClass::MixFileHandler(long action, void * buffer, long nbytes)
 		**	Any error code returned will be remapped by VQA library into
 		**	VQAERR_READ.
 		*/
-		case VQACMD_READ: {
-			int got = FileHandle.Read(buffer, nbytes);
-			if (got != nbytes) {
-				Movie_Diag("VQA READ SHORT: '%s' want=%ld got=%d (pos=%ld)\n", Filename, nbytes, got, FileHandle.Seek(0, SEEK_CUR));
+		case VQACMD_READ:
+			if (FileHandle.Read(buffer, nbytes) != nbytes) {
 				error = 1;
 			} else {
 				error = 0;
 			}
 			break;
-		}
 
 		/*
 		**	VQACMD_WRITE is analogous to VQACMD_READ.
@@ -1048,17 +975,17 @@ long VQAClass::MixFileHandler(long action, void * buffer, long nbytes)
 		**	VQAERR_SEEK.
 		*/
 		case VQACMD_SEEK:
-			error = (FileHandle.Seek(nbytes, (int)buffer) == 0);
+			error = (FileHandle.Seek(nbytes, (int)(intptr_t)buffer) == 0);
 			break;
 
 		case VQACMD_SEEKPEEK:
 			if (nbytes > 0) {
-				error = FileHandle.Seek(nbytes - sizeof(tmp), (int)buffer) == 0;
+				error = FileHandle.Seek(nbytes - sizeof(tmp), (int)(intptr_t)buffer) == 0;
 				if (error == 0) {
 					error = FileHandle.Read(&tmp, sizeof(tmp)) != sizeof(tmp);
 				}
 			} else {
-				error = FileHandle.Seek(nbytes, (int)buffer) == 0;
+				error = FileHandle.Seek(nbytes, (int)(intptr_t)buffer) == 0;
 				if (error == 0) {
 					error = FileHandle.Read(&tmp, sizeof(tmp)) != sizeof(tmp);
 					if (error == 0) {
@@ -1105,7 +1032,7 @@ long VQAClass::MixFileHandler(long action, void * buffer, long nbytes)
 }
 
 
-long __cdecl VQAMixFileHandler(VQAHandle * vqa, long action, void * buffer, long nbytes)
+intptr_t __cdecl VQAMixFileHandler(VQAHandle * vqa, long action, void * buffer, long nbytes)
 {
 	VQAHandleP *vqap = (VQAHandleP *)vqa;
 	VQAConfig *config = &vqap->Config;
@@ -1115,7 +1042,7 @@ long __cdecl VQAMixFileHandler(VQAHandle * vqa, long action, void * buffer, long
 }
 
 
-long /*__cdecl*/ VQACacheHandler(VQAHandle * vqa, long action, void * buffer, long nbytes)
+intptr_t /*__cdecl*/ VQACacheHandler(VQAHandle * vqa, long action, void * buffer, long nbytes)
 {
 	VQAHandleP *vqap = (VQAHandleP *)vqa;
 	VQAConfig *config = &vqap->Config;
@@ -1125,21 +1052,14 @@ long /*__cdecl*/ VQACacheHandler(VQAHandle * vqa, long action, void * buffer, lo
 }
 
 
-long __cdecl VQAMemoryHandler(VQAHandle * vqa, long action, void * buffer, long nbytes)
+intptr_t __cdecl VQAMemoryHandler(VQAHandle * vqa, long action, void * buffer, long nbytes)
 {
-	long error = 0;
+	intptr_t error = 0;
 
 	switch (action) {
 
 		case VQAMEM_ALLOC:
-			/*
-			**	The result travels back through `long` because that is the return type the
-			**	VQA_H_FUNC contract uses, so the cast has to be to `long` and not `int`.
-			**	Win32's int is pointer width, which is what made the `int` spelling look
-			**	right; under LP64 it silently discards the upper half of the address and
-			**	the caller then memsets through a truncated pointer.
-			*/
-			error = (long)malloc(nbytes);
+			error = (intptr_t)malloc(nbytes);
 			break;
 
 		case VQAMEM_FREE:
@@ -1149,7 +1069,7 @@ long __cdecl VQAMemoryHandler(VQAHandle * vqa, long action, void * buffer, long 
 
 		case VQAMEM_LOCK:
 		case VQAMEM_UNLOCK:
-			error = (long)buffer;
+			error = (intptr_t)buffer;
 			break;
 
 		default:
@@ -1157,11 +1077,7 @@ long __cdecl VQAMemoryHandler(VQAHandle * vqa, long action, void * buffer, long 
 			break;
 
 		case VQAMEM_QUERYSIZE:
-			/*
-			**	The caller's buffer is a `long` (see VQA_Open's loop-cache sizing), so the
-			**	whole width has to be written. Writing only an `int` left the upper half
-			**	uninitialised and the caller comparing against garbage.
-			*/
+			// The caller passes a long, which is 8 bytes under LP64.
 			*((long *)buffer) = -1;
 			error = 0;
 			break;
@@ -1184,13 +1100,13 @@ static void VQAScalePalette(unsigned char *palette)
 }
 
 
-long __cdecl VQAEventHandler(VQAHandle * vqa, long action, void * buffer, long nbytes)
+intptr_t __cdecl VQAEventHandler(VQAHandle * vqa, long action, void * buffer, long nbytes)
 {
 	VQAHandleP *vqap = (VQAHandleP *)vqa;
 	VQAConfig *config = &vqap->Config;
 	VQAClass *_this = config->Owner;
 
-	long error = 0;
+	intptr_t error = 0;
 
 	switch (action) {
 		case VQAEVENT_PALETTE:
@@ -1204,13 +1120,7 @@ long __cdecl VQAEventHandler(VQAHandle * vqa, long action, void * buffer, long n
 			break;
 
 		case VQAEVENT_LOCK:
-			/*
-			**	OpenTS 64-bit port fix: this event hands the draw buffer back
-			**	through the return value, so the whole address has to survive the
-			**	trip. Casting to `int` kept only the low half under LP64 and every
-			**	decoded frame was written through a truncated pointer.
-			*/
-			error = (long)_this->Handle_Lock_Event();
+			error = (intptr_t)_this->Handle_Lock_Event();
 			break;
 
 		case VQAEVENT_UNLOCK:
@@ -1366,7 +1276,4 @@ long MixFileHandler(VQAHandle * vqa, long action, void * buffer, long nbytes)
 
 	return(error);
 }
-#endif
-#if defined(__clang__)
-#pragma clang diagnostic pop
 #endif

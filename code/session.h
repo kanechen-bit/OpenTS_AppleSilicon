@@ -38,6 +38,7 @@
 #include "house.h" /// needed for HOUSE_NAME_MAX
 #include "ipxaddr.h"
 #include "msglist.h"
+#include "nettiming.h"
 #include "special.h"
 #include "sun.h" /// needed for MAX_PLAYERS
 #include "typelist.h"
@@ -49,6 +50,11 @@
 #include "chat.hh"
 #include "dialog.hh"
 #include "diff.hh"
+
+#include <array>
+#include <optional>
+#include <string>
+#include <vector>
 
 //---------------------------------------------------------------------------
 // Forward declarations
@@ -107,9 +113,6 @@ class SaveStreamClass;
 // Send period (in frames) for COMM_PROTOCOL_MULTI_E_COMP and above
 //...........................................................................
 #define DEFAULT_FRAME_SEND_RATE		3
-
-#define SERIAL_MAX					23
-#define ENCRYPTION_STRING_LENGTH	128
 
 //---------------------------------------------------------------------------
 // Enums
@@ -218,7 +221,6 @@ struct NodeNameType {
 			unsigned int LastTime;		// last time we heard from this guy
 		} Game;
 		struct {
-			char Serial[SERIAL_MAX];	//
 			int House;					// "ActLike" House of this player
 			int Color;					// Color of this player
 			int ID;						// Actual House of this player
@@ -268,8 +270,9 @@ struct RemoteFileTransferType {
 
 
 // The encoded game options carry the settings, the scenario description, name and digest,
-// and a name, house and color for every player.
-#define MAX_GAMEOPT_LENGTH	(MAX_PLAYERS * (MPLAYER_NAME_MAX + 8) + 384)
+// and a name, house and color for every player. The length fills the global packet to the
+// largest a CnCNet tunnel relays whole; globals.cpp checks both limits.
+#define MAX_GAMEOPT_LENGTH	923
 
 
 //...........................................................................
@@ -278,7 +281,6 @@ struct RemoteFileTransferType {
 struct GlobalPacketType {
 	NetCommandType Command;						// One of the enum's defined above
 	char Name[MPLAYER_NAME_MAX];				// Player or Game Name
-	char Serial[SERIAL_MAX];					//
 	union {
 		struct {
 			unsigned int IsOpen		: 1;		// 1 = game is open for joining
@@ -296,23 +298,6 @@ struct GlobalPacketType {
 			unsigned int BuildNumber;			///
 		} PlayerInfo;
 		struct {
-			#if 0 /// Fields that fall 13 bytes short of where TS keeps FileLength (offset 0x83), so the region is padded instead of mapped.
-			char Scenario[DESCRIP_MAX];			// Scenario Name
-			unsigned int Credits;				// player's credits
-			unsigned int IsBases		: 1;	// 1 = bases are allowed
-			unsigned int IsTiberium	: 1;		// 1 = tiberium is allowed
-			unsigned int IsGoodies	: 1;		// 1 = goodies are allowed
-			unsigned int IsGhosties	: 1;		// 1 = ghosts are allowed
-			unsigned int OfficialScenario :1;	// Is this scenario an official Westwood one?
-			unsigned char BuildLevel;			// buildable level
-			unsigned char UnitCount;			// max # units
-			unsigned char AIPlayers;			// # of AI players allowed
-			int Seed;							// random number seed
-			SpecialClass Special;				// command-line options
-			unsigned int GameSpeed;				// Game Speed
-			unsigned int Version;				// version # common to all players
-			#endif
-			char pad[0x83 - 0x2F];
 			unsigned int FileLength;			// Length of scenario file to expect from host.
 			char ShortFileName[13];				// Name of scenario file to expect from host
 			unsigned char FileDigest[32];		// Digest of scenario file to expect from host
@@ -323,6 +308,7 @@ struct GlobalPacketType {
 			int Color;							// color of sender of message
 			unsigned int NameCRC;				// CRC of sender's Game Name
 			ChatScopeType Scope;				// who the message is for
+			unsigned char Salt[16];				// reserved for the chat fingerprint; sent as zeros
 		} Message;
 		struct {
 			int OneWay;							// one-way response time
@@ -385,22 +371,6 @@ struct GlobalPacketType {
 };
 #pragma pack()
 
-//...........................................................................
-// For finding sync bugs; filled in by the engine when certain conditions
-// are met; the pointers allow examination of objects in the debugger.
-//...........................................................................
-struct TrapObjectType {
-	union {
-		AircraftClass *Aircraft;
-		AnimClass *Anim;
-		BuildingClass *Building;
-		BulletClass *Bullet;
-		InfantryClass *Infantry;
-		UnitClass *Unit;
-		void *All;
-	} Ptr;
-};
-
 /*
 **	This is the identifier for a multiplayer mission. This can be used to
 **	identify the filename of the mission as well as display the mission in a
@@ -443,7 +413,7 @@ struct GameOptionsType {
 	bool		BridgeDestruction;	/// Weapons fire can bring bridges down.
 	bool 		Goodies;
 	bool		ShortGame;			/// A player is beaten once he has no buildings and no MCV.
-	int			GameSpeed;			/// Host's speed setting (0 - 6), forced on every player.
+	int			GameSpeed;			// The speed the running game plays at, the same on every machine.
 	bool		CrapEngineers;		/// Engineers can only capture buildings at condition red.
 	bool 		Ghosts;
 	int 		UnitCount;
@@ -460,10 +430,12 @@ struct GameOptionsType {
 	bool		AutoDeployMCV;		// Every house's starting base unit deploys as the match begins.
 	bool		AttackNeutralUnits;	// A target scan considers a neutral house's objects.
 	bool		ScrapMetal;			// A wreck leaves the animations its type names in ScrapExplosion.
+	bool		SharedControl;		// A player may let an ally order their units.
+	bool		PlayMovies;			// A launch file asked for movies outside a campaign.
 	char		ScenarioDescription [DESCRIP_MAX];	//Used on client machines only
 
-	bool Save(IStream * stream);
-	bool Load(IStream * stream);
+	bool Save(SaveStreamClass & stream);
+	bool Load(SaveStreamClass & stream);
 
 	void Serialize(SaveStreamClass & stream);
 };
@@ -489,6 +461,12 @@ class SessionClass
 	// Public interface
 	//------------------------------------------------------------------------
 	public:
+		struct NetworkTimingTransition
+		{
+			NetTiming::TimingTransitionState Timing;
+			unsigned int DesiredFrameRate = 30;
+		};
+
 		//.....................................................................
 		// Constructor/Destructor
 		//.....................................................................
@@ -517,10 +495,33 @@ class SessionClass
 		int Master_Player_ID(void) const;
 		void Announce_Master(void);
 		void Adopt_Master(int house, char const * name);
+		bool Is_Network_Timing_Player_Active(int id) const;
+		void Reset_Network_Timing(unsigned int frame);
+		bool Record_Network_Report(int id, unsigned int process_milliseconds, unsigned int round_trip_milliseconds, unsigned int stall_milliseconds,
+			unsigned int frame);
+		void Remove_Network_Timing_Player(int id, unsigned int frame);
+		void Report_Departure(HouseClass const * reporter, HouseClass * departed, int frame);
+		bool Is_Player_Removed(HouseClass const * house) const {return(RemovedPlayers[house]);}
+		void Reset_Departures(void);
+		bool Is_Network_Game(void) const {return(Type == GAME_IPX || Type == GAME_INTERNET);}
+		int Pending_Game_Speed(void) const;
+		NetTiming::TimingCensus Network_Timing_Census(unsigned int frame);
+		NetTiming::TimingEvaluation Evaluate_Network_Timing(NetTiming::TimingCensus const & census, unsigned int target_fps, unsigned int frame);
+		NetTiming::TimingSettings Network_Timing_Target(void) const;
+		void Prepare_Network_Timing_Master(int master_id, unsigned int frame);
+		void Apply_Network_Response_Time(unsigned int max_ahead, unsigned int event_frame);
+		NetTiming::ScheduleResult Schedule_Network_Timing(NetTiming::TimingSettings settings, unsigned int desired_frame_rate, unsigned int event_frame);
+		bool Advance_Network_Timing(unsigned int frame);
 		unsigned int Compute_Unique_ID(void);
 		void Update_Progress(int percent);
 		void Init_Fixed_Alliances(void);
-		int Color_Index_To_Scheme(int id);
+		int Color_Count(void) const;
+		int Color_Choice(int choice) const;
+		int Color_Index_To_Scheme(int id) const;
+		std::string Shown_Name(int house, char const * name) const;
+		std::string Shown_Name(HouseClass const * house) const;
+		std::vector<NodeNameType *> Humans_In_House_Order(void) const;
+		std::string Shown_Seat_Name(NodeNameType const * node) const;
 
 		//.....................................................................
 		// File I/O
@@ -529,7 +530,6 @@ class SessionClass
 		//.....................................................................
 		// Debugging / Sync Bugs
 		//.....................................................................
-		void Trap_Object(void);
 		bool Log_To_File(FILE *out);
 
 		//---------------------------------------------------------------------
@@ -595,6 +595,14 @@ class SessionClass
 		//.....................................................................
 		unsigned int MaxAhead;
 		unsigned int FrameSendRate;
+		NetTiming::TimingReportCensus NetworkTimingReports;
+
+		// Which players have reported each player's departure, and which players were removed.
+		std::array<HouseSet, HOUSE_MAX> DepartureReports;
+		HouseSet RemovedPlayers;
+		NetTiming::BalancedTimingPolicy NetworkTimingPolicy;
+		std::optional<NetworkTimingTransition> PendingNetworkTiming;
+		int NetworkTimingPolicyOwner;
 
 		// How long this machine waits on another, in game ticks. Each machine keeps its own: the
 		// waits decide when this machine gives up, never what the match computes.
@@ -606,20 +614,17 @@ class SessionClass
 		int			ProcessTimer;
 		int			ProcessTicks;
 		int			ProcessFrames;
+		// Longest single wait for other players, in ticks. A report covers this interval and the previous one.
+		int			WorstStallTicks;
+		int			PreviousWorstStallTicks;
+		// Local only, for display: never saved, sent or used by the match.
+		NetTiming::WaitLedger WaitedOn;
 
 		/*
 		 * This is the largest MaxAhead the game has run at, since the value only ever grows.
 		 * The sync bug report carries it as a measure of how bad the connection ever got.
 		 */
 		int			MaxMaxAhead;
-
-		/*
-		 * These are the frame timings Westwood Online worked out from the players' connection
-		 * speeds. While either is non-zero the host sends them out instead of measuring the
-		 * connections itself, and clears both once it has.
-		 */
-		int			PrecalcMaxAhead;
-		int			PrecalcDesiredFrameRate;
 
 		/*
 		 * These are the network statistics gathered for each player over the course of the
@@ -732,20 +737,14 @@ class SessionClass
 		static char const * GlobalPacketNames[];
 
 		//.....................................................................
-		// For Recording & Playing back a file
-		//.....................................................................
-		CCFileClass RecordFile;
-		unsigned Record				: 1;
-		unsigned Play				 	: 1;
-		unsigned Attract			 	: 1;
-
-		//.....................................................................
 		// Network-specific variables
 		//.....................................................................
 		bool NetStealth;                                // makes us invisible
 		bool NetOpen;                                   // 1 = game is open for joining
-		bool PlayMovies;                                // a launch file asked for movies outside a campaign
 		bool SkipScoreScreen;                           // a launch file asked that the score screen be passed over
+		bool QuickMatch;                                // a launch file asked that players be shown by number
+		int LocalPlayer;                                // the local player's position among the human players, in house order,
+		                                                // for a launch or a capture with listed seats; -1 for a menu match
 		char LoadScreen[_MAX_PATH];                     // the picture to show while the scenario loads, or empty
 		int LoadScreenX;                                // where in that picture the loading bars go, or zero for
 		int LoadScreenY;                                // the position the game picks for its own
@@ -761,7 +760,8 @@ class SessionClass
 		DynamicVectorClass <NodeNameType *> Players;    // list of players
 		DynamicVectorClass <NodeNameType *> Chat;       // list of chat nodes
 
-		// The computer players a launch file seated, after the humans; the menu leaves this empty.
+		// The computer players, in house order after the human players. For a match from the menu,
+		// Draw_Player_Choices makes an entry for each.
 		DynamicVectorClass <NodeNameType *> Computers;
 		int Suspended;
 
@@ -771,23 +771,12 @@ class SessionClass
 		 */
 		int PlayerLatency[MAX_PLAYERS];
 
-		/*
-		 * This scales up the measured connection response time when the frame timing is
-		 * computed (0 - 3), buying tolerance of a laggy link at the cost of responsiveness.
-		 */
-		int LatencyFudge;
+		int LatencyFudge; // Legacy synchronized option retained for event and replay compatibility.
 
 		//.....................................................................
 		// For finding Sync Bugs
 		//.....................................................................
-		int TrapFrame;             // frame # to start trapping 'TrapObject'
-		RTTIType TrapObjType;       // type of object to trap
-		TrapObjectType TrapObject;  // ptr to object to trap (watch)
-		Coord TrapCoord;            // coord of object, 0 = ignore
-		TargetClass TrapTarget;     // Target # of object, 0 = ignore
-		CellClass * TrapCell;       // Ptr to cell to trap (watch)
-		int TrapCheckHeap;          // true = check the heap as of TrapFrame
-		int TrapPrintCRC;          // Frame # to print CRC state file
+		int TrapCheckHeap;          // true = check the heap
 		int ForceDesyncFrame;       // Frame # to corrupt our own checksum at, -1 = never
 };
 

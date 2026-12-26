@@ -36,7 +36,6 @@
  *   OverlayClass::new -- Allocates a overlay object from pool                                 *
  * - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
 
-#define INCLUDE_COM
 #include "always.h"
 
 #include "overlay.h"
@@ -65,7 +64,6 @@
 #include "savestream.h"
 #include "scenario.h"
 #include "scheme.h"
-#include "session.h"
 #include "surface.h"
 #include "tactical.h"
 #include "tiberium.h"
@@ -113,8 +111,13 @@ OverlayClass::OverlayClass(OverlayTypeClass const * ttype, Cell const & pos, Hou
 
 	if (pos != CELL_NONE) {
 		ToOwn = house;
-		Unlimbo(Coord(pos));
+		bool const placed = Unlimbo(Coord(pos));
 		ToOwn = HOUSE_NONE;
+
+		// Mark deletes the overlay on its own failures; this covers a refusal before Mark runs.
+		if (!placed && IsActive) {
+			Delete_Me();
+		}
 	}
 }
 
@@ -165,6 +168,7 @@ bool OverlayClass::Mark(MarkType mark)
 			OverlayType type = Class->HeapID;
 
 			if (cellptr->Ramp > 4 && type != OVERLAY_VEINHOLE_DUMMY) {
+				Delete_Me();
 				return(false);
 			}
 
@@ -304,7 +308,9 @@ bool OverlayClass::Mark(MarkType mark)
 			{
 				bool clear;
 				if (!ScenarioInit) {
-					if (Class == Rule->CrateImg || Class == Rule->WoodCrateImg) {
+					if (Class == Rule->WaterCrateImg && cellptr->Land_Type() == LAND_WATER) {
+						clear = cellptr->Is_Clear_To_Move(SPEED_FLOAT, false, false);
+					} else if (Class == Rule->CrateImg || Class == Rule->WoodCrateImg || Class == Rule->WaterCrateImg) {
 						clear = cellptr->Is_Clear_To_Move(SPEED_TRACK, false, false);
 					} else {
 						if (Class->HeapID == OVERLAY_BRIDGE1 || Class->HeapID == OVERLAY_BRIDGE2 ||
@@ -345,8 +351,8 @@ bool OverlayClass::Mark(MarkType mark)
 					if (tibtype != TIBERIUM_NONE) {
 						TiberiumClass *tiberium = Tiberiums[tibtype];
 						if (tiberium != NULL) {
-							aptr->AlternativeDrawer = ColorSchemes[tiberium->Color]->Converter;
-							aptr->AlternativeBrightness = cellptr->Brightness;
+							aptr->Draw.AlternativeDrawer = ColorSchemes[tiberium->Color]->Converter;
+							aptr->Draw.AlternativeBrightness = cellptr->Brightness;
 						}
 					}
 				}
@@ -415,22 +421,16 @@ void OverlayClass::Read_INI(CCINIClass const & ini)
 					if (classid != OVERLAY_NONE && (OverlayTypes[classid]->Get_Image_Data() != NULL || OverlayTypes[classid]->CellAnim)) {
 
 						/*
-						**	Don't allow placement of crates in the multiplayer scenarios.
+						**	Don't allow placement of overlays on the top or bottom rows of
+						**	the map.
 						*/
-						if (Session.Type == GAME_NORMAL || !OverlayTypes[classid]->IsCrate) {
+						if (Map.In_Radar(cell)) {
+							unsigned char old_overlay_data = (&Map[cell])->OverlayData;
+							new OverlayClass(OverlayTypes[classid], cell);
 
-							/*
-							**	Don't allow placement of overlays on the top or bottom rows of
-							**	the map.
-							*/
-							if (Map.In_Radar(cell)) {
-								unsigned char old_overlay_data = (&Map[cell])->OverlayData;
-								new OverlayClass(OverlayTypes[classid], cell);
-
-								if ((int)classid == OVERLAY_BRIDGE1 || (int)classid == OVERLAY_BRIDGE2 ||
-									(int)classid == OVERLAY_RAIL_BRIDGE1 || (int)classid == OVERLAY_RAIL_BRIDGE2) {
-									(&Map[cell])->OverlayData = old_overlay_data;
-								}
+							if ((int)classid == OVERLAY_BRIDGE1 || (int)classid == OVERLAY_BRIDGE2 ||
+								(int)classid == OVERLAY_RAIL_BRIDGE1 || (int)classid == OVERLAY_RAIL_BRIDGE2) {
+								(&Map[cell])->OverlayData = old_overlay_data;
 							}
 						}
 					}

@@ -45,7 +45,6 @@
  *   UnitTypeClass::operator new -- Allocates an object from the unit type class heap.         *
  * - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
 
-#define INCLUDE_COM
 #include "always.h"
 
 #include "unittype.h"
@@ -107,6 +106,11 @@ UnitTypeClass::UnitTypeClass(char const * ininame) :
 	IsCrateGoodie(false),
 	IsToHarvest(false),
 	IsToVeinHarvest(false),
+	IsNaval(false),
+	Sinks(),
+	IsIcebreaker(false),
+	SinkingSound(VOC_NONE),
+	VoiceSinking(VOC_NONE),
 	IsFireAnim(false),
 	IsTilter(true),
 	DeathFrameRate(1),
@@ -368,6 +372,13 @@ bool UnitTypeClass::Read_INI(CCINIClass const & ini)
 		IsDeployToFire = ini.Get_Bool(Name(), "DeployToFire", IsDeployToFire);
 		IsToHarvest = ini.Get_Bool(Name(), "Harvester", IsToHarvest);
 		IsToVeinHarvest = ini.Get_Bool(Name(), "Weeder", IsToVeinHarvest);
+		IsNaval = ini.Get_Bool(Name(), "Naval", IsNaval);
+		if (ini.Is_Present(Name(), "Sinks")) {
+			Sinks = ini.Get_Bool(Name(), "Sinks", false);
+		}
+		IsIcebreaker = ini.Get_Bool(Name(), "Icebreaker", IsIcebreaker);
+		SinkingSound = ini.Get_VocType(Name(), "SinkingSound", SinkingSound);
+		VoiceSinking = ini.Get_VocType(Name(), "VoiceSinking", VoiceSinking);
 
 		/*
 		**	If this unit can drive over walls, then mark it as recognizing the crusher zone.
@@ -496,14 +507,35 @@ int UnitTypeClass::Repair_Step(void) const
 
 
 /// <summary>
-/// Fetches the persistent class identifier for the unit type.
+/// Does an EM pulse leave this type alone? Unset, a vehicle follows IsCoreDefender.
 /// </summary>
-/// <returns>Returns with S_OK, or E_POINTER if no destination was supplied.</returns>
-HRESULT STDMETHODCALLTYPE UnitTypeClass::GetClassID(CLSID * retval)
+bool UnitTypeClass::Is_Immune_To_EMP(void) const
 {
-	if (retval == NULL) return(E_POINTER);
-	*retval = CLSID_UnitTypeClass;
-	return(S_OK);
+	return(IsImmuneToEMP.value_or(IsCoreDefender));
+}
+
+
+/// <summary>
+/// Does a vehicle of this type sink in place of exploding when it is destroyed on water?
+/// </summary>
+bool UnitTypeClass::Sinks_When_Destroyed(void) const
+{
+	return(Sinks.value_or(!IsUnderwater && IsNaval && Weight >= Rule->ShipSinkingWeight));
+}
+
+
+/// <summary>
+/// Does a vehicle of this type stay afloat when the ice under it breaks?
+/// </summary>
+bool UnitTypeClass::Can_Swim(void) const
+{
+	return(MZone == MZONE_AMPHIBIOUS_DESTROYER || MZone == MZONE_AMPHIBIOUS_CRUSHER || MZone == MZONE_AMPHIBIOUS || MZone == MZONE_WATER || MZone == MZONE_WATER_BEACH);
+}
+
+
+ClassID UnitTypeClass::Class_ID(void) const
+{
+	return(ClassID_UnitTypeClass);
 }
 
 
@@ -515,17 +547,38 @@ HRESULT STDMETHODCALLTYPE UnitTypeClass::GetClassID(CLSID * retval)
 void UnitTypeClass::Compute_CRC(CRCEngine & crc) const
 {
 	BASECLASS::Compute_CRC(crc);
+	crc((int)HeapID);
 	crc(MovementRestrictedTo);
 	crc(IsPassive);
 	crc(IsCrateGoodie);
 	crc(IsToHarvest);
 	crc(IsToVeinHarvest);
+	crc(IsNaval);
+	crc(Sinks_When_Destroyed());
+	crc(IsIcebreaker);
 	crc(IsFireAnim);
 	crc(IsLockTurret);
 	crc(IsNoFireWhileMoving);
+	crc(IsDeployToFire);
 	crc(IsTilter);
 	crc(IsUseTurretShadow);
 	crc(IsTotable);
+	crc(IsSmallVisceroid);
+	crc(IsLargeVisceroid);
+	crc(IsCarriesCrate);
+	crc(IsNonVehicle);
+	crc(IsJellyfish);
+	crc(IsLimpetDrone);
+	crc(IsMobileEMP);
+	crc(IsCoreDefender);
+	crc(DeathFrames);
+	crc((int)MaxCharge);
+	crc(StartCharge);
+	for (int i = 0; i < FIRING_SYNC_FRAME_MAX; i++) {
+		crc(FiringSyncFrame[i]);
+	}
+	crc(MaxDeathCounter);
+	crc(FiringFrames);
 }
 
 
@@ -564,6 +617,11 @@ void UnitTypeClass::Serialize(SaveStreamClass & stream)
 	stream.Serialize(IsCrateGoodie);
 	stream.Serialize(IsToHarvest);
 	stream.Serialize(IsToVeinHarvest);
+	stream.Serialize(IsNaval);
+	stream.Serialize(Sinks);
+	stream.Serialize(IsIcebreaker);
+	stream.Serialize(SinkingSound);
+	stream.Serialize(VoiceSinking);
 	stream.Serialize(IsFireAnim);
 	stream.Serialize(IsLockTurret);
 	stream.Serialize(IsNoFireWhileMoving);

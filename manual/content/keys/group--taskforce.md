@@ -8,4 +8,4 @@ when_omitted:
   value: "-1"
 ---
 
-The value is read only through the TeamTypes that use the TaskForce, and only by those that leave their own [`Group`](/keys/group/#scope-teamtype) at `-1`. Setting it therefore gives one recruitment group to every TeamType built on this composition at once, and any of those TeamTypes overrides it by naming a group of its own.
+A TeamType that uses this TaskForce and leaves its own [`Group`](/keys/group/#scope-teamtype) at `-1` uses this value in its place, both as its [recruitment group](/systems/ai-team-production/#recruitment) and as the group it gives its members. A TeamType that sets its own `Group` to any other value, including the wildcard `-2`, ignores this one.

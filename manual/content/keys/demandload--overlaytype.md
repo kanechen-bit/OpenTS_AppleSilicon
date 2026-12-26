@@ -8,8 +8,13 @@ when_omitted:
   value: "no"
 ---
 
-The flag detaches the archive shape already found under the overlay's [Image ID](/keys/image/), both after settings and save loading. The first draw loads a private copy.
+```ini title="art.ini"
+[BTIB01]
+DemandLoad=yes
+```
 
-An ordinary overlay loads its Image ID with a `.SHP` extension; [`Theater=yes`](/keys/theater/) uses the theater extension, while [`NewTheater=yes`](/keys/newtheater/) rewrites the ordinary name for the theater.
+With `DemandLoad=yes`, the overlay's shape is loaded when a scenario starts or a saved game is loaded, rather than with the rest of the rules, and stays loaded until the next scenario or saved game is loaded. The file can be loose or in any archive.
 
-The copy is released with the type and, for theater-aware overlays, on theater changes.
+A demand-loaded shape is a separate copy for each overlay type. Two overlay types with the same [Image ID](/keys/image/) each load their own copy.
+
+The file name is formed the same way as for any overlay. An ordinary overlay loads its Image ID with a `.SHP` extension. [`Theater=yes`](/keys/theater/) uses the theater's extension instead, and [`NewTheater=yes`](/keys/newtheater/) rewrites the `.SHP` name for the theater.

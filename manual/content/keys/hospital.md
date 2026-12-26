@@ -1,23 +1,16 @@
 ---
 key: Hospital
-summary: Admits one damaged infantry at a time and heals it to full strength.
+summary: Heals one injured infantryman at a time at no cost.
 see_also: ["system:repair"]
 when_omitted:
   kind: value
   value: "no"
 ---
 
-A building with this flag offers the enter cursor to a player-controlled infantry of an allied house that is below full strength, under **All of:**
+Send injured infantry to your hospital or an ally's. If the hospital is busy, they [wait beside it](/systems/repair/#hospitals-and-armories) and enter one at a time.
 
-- the building is out of construction;
-- it is switched on;
-- it is not already servicing someone;
-- it still holds ammunition.
+Set [`Ammo`](/keys/ammo/) to limit the number of patients each hospital can treat. Each admission uses one visit. Omit `Ammo` or set it to a negative value for unlimited visits.
 
-Admission costs one point of the building's [`Ammo`](/keys/ammo/) pool, and a hospital is exempt from the instant restock that refills every other building's ammunition, so the pool only ever goes down.
+The patient regains [`IRepairStep`](/keys/irepairstep/) strength every [`IRepairRate`](/keys/irepairrate/) interval and leaves at maximum strength. If the patient has already healed when the first interval ends, the visit still counts.
 
-Healing then runs on [`IRepairRate`](/keys/irepairrate/): each time the counter elapses the occupant gains [`IRepairStep`](/keys/irepairstep/) strength at no charge, and it is released once it reaches full strength. An occupant that turns out to need nothing is released at the first count, having still spent the admission point.
-
-:::caution[An unset ammunition pool allows exactly one visit]
-A building type that names no `Ammo` starts its pool at `-1`, which passes the non-zero entry test; the decrement on the first admission then clamps the pool to zero, and the enter cursor is refused from then on. Give the type an explicit `Ammo` count for the number of patients it should treat.
-:::
+Set a [rally point](/systems/production/#rally-points) to direct patients after treatment.

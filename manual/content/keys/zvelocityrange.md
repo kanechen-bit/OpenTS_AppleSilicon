@@ -7,10 +7,10 @@ when_omitted:
   value: "1"
 ---
 
-How far above [`MinZVelocity`](/keys/minzvelocity/) a [`Spark`](/keys/behaveslike/#scope-particletype) particle's initial upward speed may reach, in leptons a frame. Each spark draws a random amount below this figure and adds it to that floor, so the range alone decides how ragged the top of a shower looks while the floor decides how high it goes.
+A spark system gives each particle an upward speed of [`MinZVelocity`](/keys/minzvelocity/) plus a random amount below this value, in leptons a frame. The stock spark types set `MinZVelocity=40` and `ZVelocityRange=15`, so each spark's upward speed is picked from 40 to 54 leptons a frame. Raising `MinZVelocity` throws the whole shower higher, while a wider range spreads the sparks over more heights. [`XVelocity`](/keys/xvelocity/) explains how the system then steers each spark and which systems read these settings.
 
-The one random direction a whole burst shares draws its vertical part from this figure on its own, without the floor, and that draw may be negative — so a burst thrown in a random direction can be tipped downward even though no individual spark ever is.
+A firestorm explosion thrown by [`DefaultFirestormExplosionSystem`](/keys/defaultfirestormexplosionsystem/) adds one random vector to every spark in a burst. That vector's vertical part is a random amount below this value in either direction, without `MinZVelocity`, so it can tilt the whole burst up or down. In those explosions, sparks can be thrown downward only when this value exceeds `MinZVelocity` by at least `2`.
 
-:::danger[Zero stops the game]
-The random amount is drawn by dividing by this figure, so `ZVelocityRange=0` divides by zero and the game stops the moment a spark system holding the type fires its first burst.
+:::danger[Keep ZVelocityRange nonzero]
+`ZVelocityRange=0` divides by zero and crashes the game when a spark system holding the type throws its first burst.
 :::

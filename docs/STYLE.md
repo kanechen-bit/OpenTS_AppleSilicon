@@ -32,6 +32,14 @@ deterministic, or hardware-facing boundary, establish its representation and
 consumer requirements. Use fixed-width types when the representation requires
 them.
 
+Outside `code/audio` and `code/ui`, call `sin`, `cos`, `tan`, `asin`, `acos`,
+`atan`, `atan2`, `pow`, and `log` through `DetMath` in `code/detmath.h`, not
+`<cmath>`. The Win32 and x64 C runtimes return different results for some
+inputs, and a result that differs between builds takes a match between them out
+of sync. Other `<cmath>` functions that are not correctly rounded, such as
+`exp` and `hypot`, have no `DetMath` version; add one before simulation code
+uses them. `std::sqrt` is safe, because it is correctly rounded everywhere.
+
 ## Formatting
 
 - Keep source files UTF-8 with no byte order mark. Escape a non-ASCII byte in
@@ -68,6 +76,12 @@ Comment only what the code does not make clear, such as unexpected behavior,
 an invariant, or a compatibility constraint. A function comment describes its
 effect for the caller, not its implementation. A clearly named private helper
 needs no comment. Do not restate the code or narrate the edit that produced it.
+
+Comment prose follows the repository
+[writing rules](../AGENTS.md#writing-prose). State the effect or constraint
+first, with its condition in the same sentence. Use plain terms rather than
+personifying the code. The claim must hold on every path it covers, including
+failure and cleanup.
 
 Use `//` or a plain `/* */` block for new prose. Reserve `///` for genuine XML
 documentation; inherited trailing `///` prose is not a convention to follow.

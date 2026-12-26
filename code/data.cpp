@@ -37,6 +37,7 @@
 
 #include "data.h"
 
+#include "sdl/sdlwindow.h"
 #include "utf8.h"
 
 #include <new.h>
@@ -262,40 +263,7 @@ char const * Fetch_String(int id)
 		std::string text = UTF8::From_Windows_1252(stringptr);
 		UTF8::Copy(stringptr, sizeof(_buffers[oldest].String), text.c_str());
 	}
-	{
-		static int shown = 0;
-		if (shown < 40) {
-			shown++;
-			OPENTS_IF_IO_TRACE fprintf(stderr, "[PORTSTR] id=%d '%s'\n", id, stringptr);
-		}
-	}
 	return(stringptr);
-}
-
-
-/// <summary>
-/// Fetches a raw resource from the language library.
-/// This routine locates the named resource and locks it down so that the caller may read
-/// straight out of it. The data stays mapped for as long as the library is loaded, so
-/// there is nothing to release afterwards.
-/// </summary>
-/// <param name="resname">Name or identifier of the resource to fetch.</param>
-/// <param name="restype">Type of the resource to fetch.</param>
-/// <returns>Returns with a pointer to the resource data. Otherwise, NULL is returned.</returns>
-void const * Fetch_Resource(LPCSTR resname, LPCSTR restype)
-{
-	/// The superfluous MAKEINTRESOURCE cast is the game's, and the C4302 warning with it.
-	HRSRC handle = FindResource(LanguageResources, MAKEINTRESOURCE(resname), restype);
-	if (handle == NULL) {
-		return(NULL);
-	}
-
-	HGLOBAL rhandle = LoadResource(LanguageResources, handle);
-	if (rhandle == NULL) {
-		return(NULL);
-	}
-
-	return(LockResource(rhandle));
 }
 
 
@@ -363,12 +331,10 @@ bool Init_Language_Resources(bool show_error)
 		if (LanguageResources == NULL) {
 
 			if (show_error == true) {
-				MessageBox(NULL,
+				Main_Window_Error_Box("Tiberian Sun",
 					"Unable to initialize Language.dll, please reinstall Tiberian Sun.\n"
-					"Keine Initialisierung von Language.DLL m\xF6glich. Bitte installieren Sie Tiberian Sun erneut.\n"
-					"Initialisation de Language.DLL impossible. Veuillez r\xE9installer Tiberian Sun.",
-					"Tiberian Sun",
-					MB_ICONERROR);
+					"Keine Initialisierung von Language.DLL m\xC3\xB6glich. Bitte installieren Sie Tiberian Sun erneut.\n"
+					"Initialisation de Language.DLL impossible. Veuillez r\xC3\xA9installer Tiberian Sun.");
 
 			}
 

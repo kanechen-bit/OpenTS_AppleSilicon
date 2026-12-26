@@ -326,10 +326,4 @@ class ConvertClass
 		 * translation tables can all be rebuilt when the display changes pixel format.
 		 */
 		static DynamicVectorClass<ConvertClass *> Drawers;
-
-		/*
-		 * DIAG: read-only accessors for the memory-integrity checksum diagnostic.
-		 */
-		void const * Diag_Translator(void) const { return(IntensityTranslator); }
-		int Diag_Intensity_Levels(void) const { return(IntensityLevels); }
 };

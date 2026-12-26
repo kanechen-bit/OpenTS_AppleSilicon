@@ -6,6 +6,6 @@ targets: []
 credit: [ZivDero, CCHyper]
 ---
 
-Sound effects, speech and music now play through a mixer of OpenTS's own on top of the miniaudio device layer, instead of DirectSound buffers driven by a timer thread. Up to sixteen sound effects play at once where five did before, and a headphone or output device change no longer silences the game: playback moves to the new device by itself.
+Sound effects, speech and music now play through a mixer built into OpenTS on the miniaudio library, in place of DirectSound. By default, up to sixteen sound effects play at once, where five did before. Switching to headphones or another output device no longer silences the game, because playback moves to the new device.
 
-CCHyper is credited for the Vinifera audio system, which put the game on miniaudio first and whose loudness curve and movie clock this engine keeps.
+CCHyper is credited for the Vinifera audio system, which first moved the game to miniaudio and whose loudness curve and movie timing this engine keeps.

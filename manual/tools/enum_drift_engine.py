@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from pathlib import Path
 import re
 
-import yaml
+from io_utils import load_yaml
 
 
 @dataclass(frozen=True)
@@ -38,8 +38,8 @@ ADAPTERS = {
         adapter("ActionType", "code/action.hh", "token", exclude=("ACTION_COUNT",),
                 token_source=("array", "code/ccini.cpp", "ActionName")),
         adapter("ArmorType", "code/armor.hh", "token",
-                exclude=("ARMOR_COUNT", "ARMOR_FIRST"),
-                token_source=("array", "code/const.cpp", "ArmorName")),
+                exclude=("ARMOR_COUNT", "ARMOR_FIRST", "ARMOR_INVALID"),
+                token_source=("array", "code/armortype.cpp", "ArmorName")),
         adapter("BSizeType", "code/bsize.hh", "token",
                 exclude=("BSIZE_NONE", "BSIZE_COUNT", "BSIZE_FIRST"),
                 token_source=("pairs", "code/ccini.cpp", "_foundations"),
@@ -121,7 +121,7 @@ def frontmatter(path):
     match = re.match(r"^---\r?\n([\s\S]*?)\r?\n---", source)
     if not match:
         raise ValueError(f"{path}: missing YAML frontmatter")
-    return yaml.safe_load(match.group(1)) or {}
+    return load_yaml(match.group(1)) or {}
 
 
 def strip_comments(source):

@@ -2,7 +2,7 @@
 enum_id: CategoryType
 slug: object-category
 title: Object category
-summary: Classification tokens carried by infantry, vehicle, aircraft and building types, which only the dropship loadout screen reads.
+summary: Classification tokens that infantry, vehicle, aircraft and building types can set, read only by the dropship loadout screen.
 representation: token
 bindings:
   key_value_types: [CategoryType]
@@ -22,11 +22,11 @@ values:
   - { constant: CATEGORY_AIRTRANSPORT, value: 10, input: "AirLift", meaning: "Air transport." }
 ---
 
-Only one of the eleven ever decides anything. The dropship loadout screen leaves an InfantryType marked `Civilian` out of the cameos a player may pick from, and does even that only where the scenario supplies no allowable-units list of its own; nothing the engine itself calls compares against the other ten.
+Only `Civilian` has an effect. An InfantryType with `Category=Civilian` is left off the dropship loadout screen when the scenario lists no [`AllowableUnits`](/keys/allowableunits/). [`Category`](/keys/category/) gives the details. The other ten categories change nothing.
 
-Each category carries two spellings and answers to both. The short token is the one the engine writes back out; the longer description is the wording an editor shows, and it is matched the same way with case ignored. A name that is neither leaves the type with no category at all rather than falling back on the previous one. `Soldier` and `Civilian` spell the two forms alike, so the table pairs the remaining nine — read it in either direction, since a rules file may carry the long form where a modder expects the short.
+Each category has a short and a long spelling, and `Category=` accepts either in any letter case. For example, `recon vehicle` and `Recon` name the same category. `Soldier` and `Civilian` are spelled the same both ways; the table pairs the other nine.
 
-| Short token | Editor description |
+| Short token | Long description |
 | --- | --- |
 | `VIP` | `VIP/Agent` |
 | `Recon` | `Recon Vehicle` |

@@ -10,4 +10,4 @@ credit:
 - ZivDero
 ---
 
-A sample whose rate, bit depth or channel count differed from 22050 hertz sixteen bit mono did not play, and the sound channel it was given stayed silent for every later sound. Such a sample now plays in its own format.
+A sound whose sample rate, bit depth or channel count differed from 22050 Hz, 16-bit mono did not play, and the sound channel it was given stayed silent for every later sound. Such a sound now plays correctly.

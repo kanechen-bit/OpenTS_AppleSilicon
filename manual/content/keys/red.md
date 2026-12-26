@@ -14,6 +14,8 @@ Green=.9
 Blue=.8
 ```
 
-The value is stored in hundredths and tints the terrain palette every cell draws its ground through as the map loads, so the tint is in place from the first frame rather than fading in. House color schemes are never tinted by these keys; only an ion storm retints them.
+`Red` scales the red in the terrain's colors. `1` leaves red unchanged, a value above `1` adds red, and a value below `1` takes it away. `0` removes it. The value is kept in whole hundredths, rounded down, so `Red=.925` acts as `.92`. The tint is applied as the map loads, so it is in place from the first frame.
 
-This value is read before its ion counterpart in the same section and is what [`IonRed`](/keys/ionred/) falls back to, so a map that gives only the three ordinary tint keys keeps its terrain coloring through [an ion storm](/systems/ion-storms/#lighting), while unit and building art picks the same tint up for the storm's duration.
+For each cell, the map's tint is added to the tint of any structure light that reaches the cell. [`LightRedTint`](/keys/lightredtint/) explains how the red, green and blue totals color and brighten the ground.
+
+Units and structures are not tinted by `Red`. During an [ion storm](/systems/ion-storms/#lighting), terrain, units and structures all take the ion tint instead. [`IonRed`](/keys/ionred/) falls back to `Red`, so a map that sets only the ordinary tint keys keeps its terrain color through a storm, and its units and structures take that tint while the storm lasts.

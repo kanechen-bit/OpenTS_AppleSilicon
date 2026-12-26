@@ -52,7 +52,6 @@
  *   TerrainClass::~TerrainClass -- Default destructor for terrain class objects.              *
  * - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
 
-#define INCLUDE_COM
 #include "always.h"
 
 #include "terrain.h"
@@ -224,8 +223,6 @@ TerrainClass::TerrainClass(TerrainTypeClass const * type, Cell const & cell) :
 	Class((TerrainTypeClass *)type),
 	IsOnFire(false),
 	IsCrumbling(false),
-	Unused1(0),
-	Unused2(0),
 	RenderPixelPos(0,0)
 {
 	Create_ID();
@@ -253,8 +250,6 @@ TerrainClass::TerrainClass(void) :
 	Class(NULL),
 	IsOnFire(false),
 	IsCrumbling(false),
-	Unused1(0),
-	Unused2(0),
 	RenderPixelPos(0,0)
 {
 	Terrains.Add(this);
@@ -572,7 +567,7 @@ bool TerrainClass::Catch_Fire(void)
 		if (anim) {
 			anim->Attach_To(this);
 		}
-		anim->ZAdjust -= 20;
+		anim->Draw.ZAdjust -= 20;
 		IsOnFire = true;
 		return(true);
 	}
@@ -642,17 +637,18 @@ void TerrainClass::AI(void)
 	}
 
 	if (StageClass::Graphic_Logic()) {
+		ShapeSet const * image = (ShapeSet const *)Class->Get_Image_Data();
 
 		/*
 		**	If the terrain object is in the process of crumbling, then when at the
 		**	last stage of the crumbling animation, delete the terrain object.
 		*/
-		if (IsCrumbling && Fetch_Stage() == (((ShapeSet const *)Class->Get_Image_Data())->Get_Count())-1) {
+		if (IsCrumbling && (image == NULL || Fetch_Stage() == image->Get_Count() - 1)) {
 			Delete_Me();
 			return;
 		}
 
-		if (Class->IsTiberiumSpawn && Class->IsAnimated && Fetch_Stage() == (((ShapeSet const *)Class->Get_Image_Data())->Get_Count() / 2)) {
+		if (Class->IsTiberiumSpawn && Class->IsAnimated && image != NULL && Fetch_Stage() == image->Get_Count() / 2) {
 			Set_Stage(0);
 			Set_Rate(0);
 			Map[Get_Coord()].Spread_Tiberium(true);
@@ -914,8 +910,8 @@ bool TerrainClass::Render(Rect & cliprect, bool forced, bool extras_only) const
 /// under the identity it was constructed with is dropped before the members arrive.
 /// </summary>
 /// <param name="stream">The stream to read the object from.</param>
-/// <returns>Returns with S_OK if the object was read successfully.</returns>
-HRESULT STDMETHODCALLTYPE TerrainClass::Load(IStream * stream)
+/// <returns>bool; Was the record read whole?</returns>
+bool TerrainClass::Load(SaveStreamClass & stream)
 {
 	TargetTracker.Remove_Index(Fetch_ID());
 
@@ -946,8 +942,6 @@ void TerrainClass::Serialize(SaveStreamClass & stream)
 	stream.Serialize(Class);
 	stream.Serialize(IsOnFire);
 	stream.Serialize(IsCrumbling);
-	stream.Serialize(Unused1);
-	stream.Serialize(Unused2);
 	stream.Serialize(RenderPixelPos);
 }
 
@@ -978,8 +972,10 @@ void TerrainClass::Compute_CRC(CRCEngine &crc) const
 	crc(Class->Fetch_ID());
 	crc(IsOnFire);
 	crc(IsCrumbling);
-	crc(Unused1);
-	crc(Unused2);
+
+	crc(Fetch_Stage());
+	crc(Fetch_Rate());
+	crc(Fetch_Step());
 }
 
 
@@ -1090,16 +1086,7 @@ RTTIType TerrainClass::Fetch_RTTI(void) const
 }
 
 
-/// <summary>
-/// Fetches the class identifier for this object.
-/// This routine is part of the IPersistStream implementation. The save system records
-/// the identifier so that it knows what to recreate when the game is loaded back in.
-/// </summary>
-/// <param name="retval">Pointer to the identifier to fill in.</param>
-/// <returns>Returns with S_OK, or E_POINTER if no destination was supplied.</returns>
-HRESULT STDMETHODCALLTYPE TerrainClass::GetClassID(CLSID * retval)
+ClassID TerrainClass::Class_ID(void) const
 {
-	if (retval == NULL) return(E_POINTER);
-	*retval = CLSID_TerrainClass;
-	return(S_OK);
+	return(ClassID_TerrainClass);
 }

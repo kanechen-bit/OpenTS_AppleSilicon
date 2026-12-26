@@ -58,8 +58,9 @@ class OptionsClass {
 		int Normalize_Delay(int delay) const;
 		int Normalize_Volume(int volume) const;
 		int Get_Scroll_Method(void) const;
+		void Set_Game_Speed(int speed);		
 
-		bool Hotkey_Dialog(void);
+		void Hotkey_Dialog(void);
 
 		/*
 		**	File I/O routines
@@ -69,10 +70,8 @@ class OptionsClass {
 
 		void Set(void);
 
-		/*
-		**	This is actually the delay between game frames expressed as 1/60 of
-		**	a second. The default value is 4 (1/15 second).
-		*/
+		// The player's speed setting from the settings file; the running game plays at
+		// Session.Options.GameSpeed instead.
 		int GameSpeed;
 
 		/*
@@ -90,14 +89,6 @@ class OptionsClass {
 		int ScrollMethod;
 		int ScrollRate;					// Distance to scroll.
 		bool AutoScroll;				// Does map autoscroll?
-
-		/*
-		 * If the four arrow keys are to pan the tactical view for as long as they are
-		 * held, then this flag will be true. The view was designed around the numeric
-		 * keypad, which a laptop keyboard does not carry, so without this the arrows
-		 * are inert during play.
-		 */
-		bool ArrowPan;
 
 		/*
 		 * This is how much detail the renderer is allowed to draw (0 - 2). Animations, particle
@@ -134,6 +125,17 @@ class OptionsClass {
 		 * If tooltips are to pop up over the user interface, then this flag will be true.
 		 */
 		bool ToolTips;
+
+		/*
+		 * If true, the force-move key sets a rally point and the plain click moves the structure.
+		 */
+		bool AltToRally;
+
+		/*
+		 * If true, a solo or skirmish game keeps running, silent and without input, while
+		 * another program has the focus.
+		 */
+		bool SimulateWhileUnfocused;
 
 		/*
 		 * The palette index drawn behind each glyph of the in-game message list, or zero for
@@ -181,13 +183,6 @@ class OptionsClass {
 		int ScaleMode;
 
 		/*
-		 * This is how hard the supersampling filter's present step sharpens the frame
-		 * it minified, 0.0 for none through 1.0 for full. It only has an effect while
-		 * ScaleMode is SuperSample.
-		 */
-		float Sharpness;
-
-		/*
 		 * If the frame may only be enlarged by whole multiples, then this flag will be
 		 * true. It keeps every game pixel the same size at the cost of a wider border.
 		 */
@@ -213,6 +208,11 @@ class OptionsClass {
 		 */
 		int CursorScale;
 
+		/*
+		 * Shows the system's arrow in place of cursor.png.
+		 */
+		bool SystemCursor;
+
 		float SoundVolume;				// Volume for sound effects.
 		float VoiceVolume;				/// Volume for voices.
 		float ScoreVolume;				// Volume for scores.
@@ -237,6 +237,8 @@ class OptionsClass {
 		KeyNumType KeySelect2;
 		KeyNumType KeyQueueMove1;
 		KeyNumType KeyQueueMove2;
+
+		bool BitmapSystemFont;
 
 	private:
 

@@ -32,7 +32,6 @@
  *   main -- Initial startup routine (preps library systems).                                  *
  * - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
 
-#define INCLUDE_COM
 #include "always.h"
 
 #include "_alpha.h"
@@ -46,6 +45,7 @@
 #include "_rules.h"
 #include "_surface.h"
 #include "_tactica.h"
+#include "_ui.h"
 #include "_zbuffer.h"
 #include "aircraft.h"
 #include "airctype.h"
@@ -53,24 +53,23 @@
 #include "alphashp.h"
 #include "anim.h"
 #include "animtype.h"
+#include "armortype.h"
+#include "audio/audioengine.h"
 #include "blight.h"
-#include "brain.h"
+#include "bsurface.h"
 #include "building.h"
 #include "builtype.h"
 #include "bullet.h"
 #include "bullettype.h"
-#include "campaign.h"
 #include "cell.h"
 #include "classfactory.h"
 #include "command.h"
 #include "conquer.h"
-#include "cstream.h"
 #include "data.h"
 #include "dbgprint.h"
 #include "deploymentconfig.h"
 #include "drive.h"
 #include "droppod.h"
-#include "audio/audioengine.h"
 #include "dsurface.h"
 #include "empulse.h"
 #include "except.h"
@@ -78,11 +77,13 @@
 #include "fly.h"
 #include "fog.h"
 #include "gamedirs.h"
+#include "gamewindow.h"
+#include "globals.h"
 #include "goptions.h"
+#include "headless.h"
 #include "house.h"
 #include "houstype.h"
 #include "hover.h"
-#include "iblowfish.h"
 #include "infantry.h"
 #include "infatype.h"
 #include "init.h"
@@ -91,12 +92,13 @@
 #include "isotype.h"
 #include "jumpjet.h"
 #include "language/language.h"
+#include "launcher.h"
 #include "levitate.h"
 #include "light.h"
 #include "lightcon.h"
 #include "mech.h"
-#include "mixfile.h"
 #include "misc.h"
+#include "mixfile.h"
 #include "movie.h"
 #include "msgloop.h"
 #include "netdlg.h" // for Shutdown_Network.
@@ -111,11 +113,11 @@
 #include "scenario.h"
 #include "scheme.h"
 #include "script.h"
+#include "sdl/sdlwindow.h"
 #include "session.h"
 #include "shapeset.h"
 #include "side.h"
 #include "sidebar.h"
-#include "spawner.h"
 #include "smudge.h"
 #include "smudtype.h"
 #include "sun.h"
@@ -141,6 +143,7 @@
 #include "tube.h"
 #include "tunnel.h"
 #include "tutorial.h"
+#include "ui/uishell.h"
 #include "unit.h"
 #include "unittype.h"
 #include "vanim.h"
@@ -158,12 +161,13 @@
 #include "wwmouse.h"
 #include "zbuffer.h"
 
-#include <shellapi.h>
-
-#include <conio.h>
-#include <io.h>
 #include <cfloat>
+#include <chrono>
+#include <filesystem>
+#include <lzo/lzoconf.h>
+#include <shellapi.h>
 #include <string>
+#include <thread>
 #include <vector>
 
 extern	HINSTANCE LanguageResources;
@@ -172,19 +176,8 @@ extern	HINSTANCE LanguageResources;
 #define AUTOPLAY_GUID "b350c6d2-2f36-11d3-a72c-0090272fa661"
 
 
-#ifndef NO_BLOWFISH_DLL
-const struct RegStruct {
-	const GUID *clsid;
-	const char *name;
-} RegisterTheseDLLs[] = {
-	{ &CLSID_BlowfishObject, "blowfish.dll" }
-};
-#endif
-
 HANDLE AppMutex;
 HANDLE AutoPlayMutex;
-
-DynamicVectorClass<DWORD> RegisteredClasses;
 
 //WinTimerClass * WinTimer;
 
@@ -225,6 +218,7 @@ void Reset_Surfaces(void)
 			VisibleSurface = NULL;
 		}
 
+		UIShell.Shutdown();
 		Video_Shutdown();
 
 		surfaces_reset = true;
@@ -232,130 +226,80 @@ void Reset_Surfaces(void)
 }
 
 /// <summary>
-/// Registers the game's COM classes with OLE.
-/// This routine is called during startup, before anything that lives in the object
-/// database can be created. It first ensures the support DLLs are present, asking any
-/// that OLE cannot yet instantiate to register themselves, and then publishes a class
-/// factory for every persistent game class so that objects can be created by CLSID. The
-/// player is told by way of a message box if a support DLL could not be prepared.
+/// Registers every class a saved game or a unit type can name by class identifier.
+/// This runs during startup, before anything that lives in the object database can be
+/// created.
 /// </summary>
-/// <returns>bool; Did the preparation fail? Note the sense -- true means trouble.</returns>
-static bool RegisterClasses(void)
+static void RegisterClasses(void)
 {
+	#define REGISTER_CLASS(_class, _clsid) Register_Class<_class>(_clsid);
 
-	bool failed = false;
-#ifndef NO_BLOWFISH_DLL
-	for (int i = 0; i < ARRAY_SIZE(RegisterTheseDLLs); i++) {
-		IUnknownPtr ptr;
-		HRESULT result = ptr.CreateInstance(*RegisterTheseDLLs[i].clsid, NULL, CLSCTX_ALL);
-		failed = FAILED(result);
-		if (failed) {
-			failed = false;
-			HINSTANCE hModule = LoadLibrary(RegisterTheseDLLs[i].name);
-			if (hModule != NULL) {
-				FARPROC fprocDllReg = (FARPROC)GetProcAddress(hModule, "DllRegisterServer");
-				if (!fprocDllReg || (fprocDllReg(), FAILED(ptr.CreateInstance(*RegisterTheseDLLs[i].clsid, NULL, CLSCTX_ALL)))) {
-					failed = true;
-				}
-				FreeLibrary(hModule);
-			} else {
-				failed = true;
-			}
-		}
-		if (failed) {
-			break;
-		}
-		ptr.Release();
-	}
-#endif
-
-	DWORD dwRegister;
-	IClassFactory *t;
-
-	/// Handy macros to easily register the class factories.
-
-	/// Register a class-object with OLE.
-	#define REGISTER_CLASS(_class, _clsid) \
-		{ \
-			t = new TClassFactory<_class>; \
-			CoRegisterClassObject(_clsid, t, CLSCTX_INPROC_SERVER, REGCLS_MULTIPLEUSE, &dwRegister); \
-			RegisteredClasses.Add(dwRegister); \
-		} \
-
-	REGISTER_CLASS(CStreamClass, CLSID_CompressStream);
-	REGISTER_CLASS(WaveClass, CLSID_WaveClass);
-	REGISTER_CLASS(TerrainTypeClass, CLSID_TerrainTypeClass);
-	REGISTER_CLASS(TerrainClass, CLSID_TerrainClass);
-	REGISTER_CLASS(SuperWeaponTypeClass, CLSID_SuperWeaponTypeClass);
-	REGISTER_CLASS(SuperClass, CLSID_SuperWeaponClass);
-	REGISTER_CLASS(Tactical, CLSID_TacticalMapClass);
-	REGISTER_CLASS(CellClass, CLSID_CellClass);
-	REGISTER_CLASS(EMPulseClass, CLSID_EMPulseClass);
-	REGISTER_CLASS(LightSourceClass, CLSID_LightSource);
-	REGISTER_CLASS(SideClass, CLSID_SideClass);
-	REGISTER_CLASS(TiberiumClass, CLSID_TiberiumClass);
-	REGISTER_CLASS(TubeClass, CLSID_TubeClass);
-	REGISTER_CLASS(CampaignClass, CLSID_CampaignClass);
-	REGISTER_CLASS(BuildingLightClass, CLSID_BuildingLightClass);
-	REGISTER_CLASS(WaypointPathClass, CLSID_WaypointPath);
-	REGISTER_CLASS(TEventClass, CLSID_EventClass);
-	REGISTER_CLASS(VoxelAnimTypeClass, CLSID_VoxelAnimTypeClass);
-	REGISTER_CLASS(VoxelAnimClass, CLSID_VoxelAnimClass);
-	REGISTER_CLASS(TActionClass, CLSID_ActionClass);
-	REGISTER_CLASS(TriggerClass, CLSID_TriggerClass);
-	REGISTER_CLASS(TriggerTypeClass, CLSID_TriggerTypeClass);
-	REGISTER_CLASS(ScriptClass, CLSID_ScriptClass);
-	REGISTER_CLASS(ScriptTypeClass, CLSID_ScriptTypeClass);
-	REGISTER_CLASS(TagClass, CLSID_TagClass);
-	REGISTER_CLASS(TagTypeClass, CLSID_TagTypeClass);
-	REGISTER_CLASS(TeamClass, CLSID_TeamClass);
-	REGISTER_CLASS(TeamTypeClass, CLSID_TeamTypeClass);
-	REGISTER_CLASS(TaskForceClass, CLSID_TaskForceClass);
-	REGISTER_CLASS(UnitTypeClass, CLSID_UnitTypeClass);
-	REGISTER_CLASS(BuildingTypeClass, CLSID_BuildingTypeClass);
-	REGISTER_CLASS(AircraftTypeClass, CLSID_AircraftTypeClass);
-	REGISTER_CLASS(InfantryTypeClass, CLSID_InfantryTypeClass);
-	REGISTER_CLASS(BulletTypeClass, CLSID_BulletTypeClass);
-	REGISTER_CLASS(IsometricTileTypeClass, CLSID_IsometricTileTypeClass);
-	REGISTER_CLASS(OverlayTypeClass, CLSID_OverlayTypeClass);
-	REGISTER_CLASS(SmudgeTypeClass, CLSID_SmudgeTypeClass);
-	REGISTER_CLASS(UnitClass, CLSID_UnitClass);
-	REGISTER_CLASS(BuildingClass, CLSID_BuildingClass);
-	REGISTER_CLASS(AircraftClass, CLSID_AircraftClass);
-	REGISTER_CLASS(InfantryClass, CLSID_InfantryClass);
-	REGISTER_CLASS(AnimClass, CLSID_AnimClass);
-	REGISTER_CLASS(AnimTypeClass, CLSID_AnimTypeClass);
-	REGISTER_CLASS(HouseTypeClass, CLSID_HouseTypeClass);
-	REGISTER_CLASS(HouseClass, CLSID_HouseClass);
-	REGISTER_CLASS(DriveLocomotionClass, CLSID_DriveLocomotion);
-	REGISTER_CLASS(JumpjetLocomotionClass, CLSID_JumpjetLocomotion);
-	REGISTER_CLASS(HoverLocomotionClass, CLSID_HoverLocomotion);
-	REGISTER_CLASS(TunnelLocomotionClass, CLSID_TunnelLocomotion);
-	REGISTER_CLASS(WalkLocomotionClass, CLSID_WalkLocomotion);
-	REGISTER_CLASS(DropPodLocomotionClass, CLSID_BallisticLocomotion);
-	REGISTER_CLASS(FlyLocomotionClass, CLSID_FlyerLocomotion);
-	REGISTER_CLASS(TeleportLocomotionClass, CLSID_TeleportLocomotion);
-	REGISTER_CLASS(MechLocomotionClass, CLSID_MechLocomotion);
-	REGISTER_CLASS(LevitateLocomotionClass, CLSID_LevitateLocomotion);
-	REGISTER_CLASS(BulletClass, CLSID_BulletClass);
-	REGISTER_CLASS(FactoryClass, CLSID_FactoryClass);
-	REGISTER_CLASS(WarheadTypeClass, CLSID_WarheadTypeClass);
-	REGISTER_CLASS(WeaponTypeClass, CLSID_WeaponTypeClass);
-	REGISTER_CLASS(ParticleClass, CLSID_ParticleClass);
-	REGISTER_CLASS(ParticleTypeClass, CLSID_ParticleTypeClass);
-	REGISTER_CLASS(ParticleSystemClass, CLSID_ParticleSystemClass);
-	REGISTER_CLASS(ParticleSystemTypeClass, CLSID_ParticleSystemTypeClass);
-	REGISTER_CLASS(AITriggerTypeClass, CLSID_AITriggerTypeClass);
-	REGISTER_CLASS(NeuronClass, CLSID_NeuronClass);
-	REGISTER_CLASS(FoggedObjectClass, CLSID_FoggedObjectClass);
-	REGISTER_CLASS(AlphaShapeClass, CLSID_AlphaShapeClass);
-
-	if (failed) {
-		MessageBox(NULL, Fetch_String(TXT_PREPARECOM_FAILED), Fetch_String(TXT_SHORT_TITLE), MB_ICONEXCLAMATION);
-	}
-
-	return(failed);
-
+	REGISTER_CLASS(WaveClass, ClassID_WaveClass);
+	REGISTER_CLASS(TerrainTypeClass, ClassID_TerrainTypeClass);
+	REGISTER_CLASS(TerrainClass, ClassID_TerrainClass);
+	REGISTER_CLASS(SuperWeaponTypeClass, ClassID_SuperWeaponTypeClass);
+	REGISTER_CLASS(SuperClass, ClassID_SuperWeaponClass);
+	REGISTER_CLASS(Tactical, ClassID_TacticalMapClass);
+	REGISTER_CLASS(CellClass, ClassID_CellClass);
+	REGISTER_CLASS(EMPulseClass, ClassID_EMPulseClass);
+	REGISTER_CLASS(LightSourceClass, ClassID_LightSource);
+	REGISTER_CLASS(SideClass, ClassID_SideClass);
+	REGISTER_CLASS(ArmorTypeClass, ClassID_ArmorTypeClass);
+	REGISTER_CLASS(TiberiumClass, ClassID_TiberiumClass);
+	REGISTER_CLASS(TubeClass, ClassID_TubeClass);
+	REGISTER_CLASS(BuildingLightClass, ClassID_BuildingLightClass);
+	REGISTER_CLASS(WaypointPathClass, ClassID_WaypointPath);
+	REGISTER_CLASS(TEventClass, ClassID_EventClass);
+	REGISTER_CLASS(VoxelAnimTypeClass, ClassID_VoxelAnimTypeClass);
+	REGISTER_CLASS(VoxelAnimClass, ClassID_VoxelAnimClass);
+	REGISTER_CLASS(TActionClass, ClassID_ActionClass);
+	REGISTER_CLASS(TriggerClass, ClassID_TriggerClass);
+	REGISTER_CLASS(TriggerTypeClass, ClassID_TriggerTypeClass);
+	REGISTER_CLASS(ScriptClass, ClassID_ScriptClass);
+	REGISTER_CLASS(ScriptTypeClass, ClassID_ScriptTypeClass);
+	REGISTER_CLASS(TagClass, ClassID_TagClass);
+	REGISTER_CLASS(TagTypeClass, ClassID_TagTypeClass);
+	REGISTER_CLASS(TeamClass, ClassID_TeamClass);
+	REGISTER_CLASS(TeamTypeClass, ClassID_TeamTypeClass);
+	REGISTER_CLASS(TaskForceClass, ClassID_TaskForceClass);
+	REGISTER_CLASS(UnitTypeClass, ClassID_UnitTypeClass);
+	REGISTER_CLASS(BuildingTypeClass, ClassID_BuildingTypeClass);
+	REGISTER_CLASS(AircraftTypeClass, ClassID_AircraftTypeClass);
+	REGISTER_CLASS(InfantryTypeClass, ClassID_InfantryTypeClass);
+	REGISTER_CLASS(BulletTypeClass, ClassID_BulletTypeClass);
+	REGISTER_CLASS(IsometricTileTypeClass, ClassID_IsometricTileTypeClass);
+	REGISTER_CLASS(OverlayTypeClass, ClassID_OverlayTypeClass);
+	REGISTER_CLASS(SmudgeTypeClass, ClassID_SmudgeTypeClass);
+	REGISTER_CLASS(UnitClass, ClassID_UnitClass);
+	REGISTER_CLASS(BuildingClass, ClassID_BuildingClass);
+	REGISTER_CLASS(AircraftClass, ClassID_AircraftClass);
+	REGISTER_CLASS(InfantryClass, ClassID_InfantryClass);
+	REGISTER_CLASS(AnimClass, ClassID_AnimClass);
+	REGISTER_CLASS(AnimTypeClass, ClassID_AnimTypeClass);
+	REGISTER_CLASS(HouseTypeClass, ClassID_HouseTypeClass);
+	REGISTER_CLASS(HouseClass, ClassID_HouseClass);
+	REGISTER_CLASS(DriveLocomotionClass, ClassID_DriveLocomotion);
+	REGISTER_CLASS(JumpjetLocomotionClass, ClassID_JumpjetLocomotion);
+	REGISTER_CLASS(HoverLocomotionClass, ClassID_HoverLocomotion);
+	REGISTER_CLASS(TunnelLocomotionClass, ClassID_TunnelLocomotion);
+	REGISTER_CLASS(WalkLocomotionClass, ClassID_WalkLocomotion);
+	REGISTER_CLASS(DropPodLocomotionClass, ClassID_BallisticLocomotion);
+	REGISTER_CLASS(FlyLocomotionClass, ClassID_FlyerLocomotion);
+	REGISTER_CLASS(TeleportLocomotionClass, ClassID_TeleportLocomotion);
+	REGISTER_CLASS(MechLocomotionClass, ClassID_MechLocomotion);
+	REGISTER_CLASS(LevitateLocomotionClass, ClassID_LevitateLocomotion);
+	REGISTER_CLASS(DriveLocomotionClass, ClassID_ShipLocomotion);
+	REGISTER_CLASS(BulletClass, ClassID_BulletClass);
+	REGISTER_CLASS(FactoryClass, ClassID_FactoryClass);
+	REGISTER_CLASS(WarheadTypeClass, ClassID_WarheadTypeClass);
+	REGISTER_CLASS(WeaponTypeClass, ClassID_WeaponTypeClass);
+	REGISTER_CLASS(ParticleClass, ClassID_ParticleClass);
+	REGISTER_CLASS(ParticleTypeClass, ClassID_ParticleTypeClass);
+	REGISTER_CLASS(ParticleSystemClass, ClassID_ParticleSystemClass);
+	REGISTER_CLASS(ParticleSystemTypeClass, ClassID_ParticleSystemTypeClass);
+	REGISTER_CLASS(AITriggerTypeClass, ClassID_AITriggerTypeClass);
+	REGISTER_CLASS(FoggedObjectClass, ClassID_FoggedObjectClass);
+	REGISTER_CLASS(AlphaShapeClass, ClassID_AlphaShapeClass);
 }
 
 /// <summary>
@@ -402,41 +346,13 @@ static int Build_Arguments(char const * path_to_exe, char ** & argv)
 }
 
 
-/***********************************************************************************************
- * main -- Initial startup routine (preps library systems).                                    *
- *                                                                                             *
- *    This is the routine that is first called when the program starts up. It basically        *
- *    handles the command line parsing and setting up library systems.                         *
- *                                                                                             *
- * INPUT:   argc  -- Number of command line arguments.                                         *
- *                                                                                             *
- *          argv  -- Pointer to array of command line argument strings.                        *
- *                                                                                             *
- * OUTPUT:  Returns with execution failure code (if any).                                      *
- *                                                                                             *
- * WARNINGS:   none                                                                            *
- *                                                                                             *
- * HISTORY:                                                                                    *
- *   03/20/1995 JLB : Created.                                                                 *
- *=============================================================================================*/
-int CALLBACK WinMain ( HINSTANCE instance , HINSTANCE , char * , int command_show )
+/// <summary>
+/// Claims the mutexes that keep a second copy of the game from running.
+/// When another copy already holds them, its window is brought to the front instead.
+/// </summary>
+/// <returns>bool; Were the mutexes claimed? False means another copy is running.</returns>
+static bool Claim_Single_Instance(void)
 {
-	int		argc;       //Command line argument count
-	char **	argv;       //Pointers to command line arguments
-	char	path_to_exe[MAX_PATH];
-	char	buffer[512];
-
-	// First, so that everything after it is covered, including the rest of this function.
-	Install_Exception_Handler();
-
-	ProgramInstance = instance;
-
-	Debug_Init();
-
-	// Handed over now because the exception path may not ask the logger for anything: the
-	// thread that crashed may be the one holding the logger's lock.
-	Exception_Register_Log_File(Debug_Log_File_Name());
-
 	/*
 	 * Create a mutex with a unique name to TibSun in order to determine if
 	 * our app is already running.
@@ -462,7 +378,7 @@ int CALLBACK WinMain ( HINSTANCE instance , HINSTANCE , char * , int command_sho
 			AppMutex = NULL;
 		}
 		DebugString("TibSun is already running...Bail!\n");
-		return(EXIT_SUCCESS);
+		return(false);
 	} else {
 
 		DebugString("Create AppMutex okay.\n");
@@ -497,7 +413,7 @@ int CALLBACK WinMain ( HINSTANCE instance , HINSTANCE , char * , int command_sho
 				if (GetLastError () == ERROR_ALREADY_EXISTS) {
 					CloseHandle (AutoPlayMutex);
 					AutoPlayMutex = NULL;
-					Sleep (2500);
+					std::this_thread::sleep_for(std::chrono::milliseconds(2500));
 				} else {
 					DebugString("Create AutoPlayMutex.\n");
 				}
@@ -507,17 +423,64 @@ int CALLBACK WinMain ( HINSTANCE instance , HINSTANCE , char * , int command_sho
 		DebugString ("Got AutoPlayMutex okay.\n");
 	}
 
+	return(true);
+}
+
+
+/***********************************************************************************************
+ * main -- Initial startup routine (preps library systems).                                    *
+ *                                                                                             *
+ *    This is the routine that is first called when the program starts up. It basically        *
+ *    handles the command line parsing and setting up library systems.                         *
+ *                                                                                             *
+ * INPUT:   argc  -- Number of command line arguments.                                         *
+ *                                                                                             *
+ *          argv  -- Pointer to array of command line argument strings.                        *
+ *                                                                                             *
+ * OUTPUT:  Returns with execution failure code (if any).                                      *
+ *                                                                                             *
+ * WARNINGS:   none                                                                            *
+ *                                                                                             *
+ * HISTORY:                                                                                    *
+ *   03/20/1995 JLB : Created.                                                                 *
+ *=============================================================================================*/
+int CALLBACK WinMain ( HINSTANCE instance , HINSTANCE , char * , int )
+{
+	int		argc;       //Command line argument count
+	char **	argv;       //Pointers to command line arguments
+	char	path_to_exe[MAX_PATH];
+	char	buffer[512];
+
+	// First, so that everything after it is covered, including the rest of this function.
+	Install_Exception_Handler();
+
+	ProgramInstance = instance;
+
+#if defined(_WIN32)
+	Debug_Init();
+#endif
+
+	// Handed over now because the exception path may not ask the logger for anything: the
+	// thread that crashed may be the one holding the logger's lock.
+	Exception_Register_Log_File((const char *)Debug_Log_File_Path().u8string().c_str());
+
+	// LZO asks for this before any codec call. It validates rather than initializes, and a
+	// vendored static build cannot fail it, but thirdparty/lzo is upgraded in place and a
+	// later release may expect the call.
+	int const lzo_status = lzo_init();
+	if (lzo_status != LZO_E_OK) {
+		DebugString("lzo_init failed with %d.\n", lzo_status);
+		Main_Window_Error_Box("OpenTS", "The compression library failed its startup check. This build is faulty.");
+		return(EXIT_FAILURE);
+	}
+
 	atexit(Prog_End);
 
 	if (!Init_Language_Resources(true)) {
 		return(EXIT_SUCCESS);
 	}
 
-	OleInitialize(NULL);
-
-	if (RegisterClasses()) {
-		exit(EXIT_FAILURE);
-	}
+	RegisterClasses();
 
 	/*
 	**	Get the full path to the .EXE
@@ -543,7 +506,20 @@ int CALLBACK WinMain ( HINSTANCE instance , HINSTANCE , char * , int command_sho
 
 	int error_code = EXIT_FAILURE;
 
-	if (Parse_Command_Line(argc, argv) && Apply_Game_Directories()) {
+	bool const parsed = Parse_Command_Line(argc, argv);
+
+#ifdef _DEBUG
+	// Debug builds show the console without -XC, except to a headless run, which shows nothing.
+	if (!Headless::Is_Active()) {
+		Debug_Enable_Console();
+	}
+#endif
+
+	if (parsed && Headless::Check_Request() && Apply_Game_Directories()) {
+
+		if (!Debug_MultipleInstances && !Headless::Is_Active() && !Claim_Single_Instance()) {
+			return(EXIT_SUCCESS);
+		}
 
 		Exception_Run_Immediate_Test();
 
@@ -555,11 +531,16 @@ int CALLBACK WinMain ( HINSTANCE instance , HINSTANCE , char * , int command_sho
 		DeploymentConfig.Read_File(Data_Directory().c_str());
 		Init_Search_Folders(DeploymentConfig.SearchPaths.c_str());
 
-		// The recording's name was settled during static initialization, before there was
-		// anywhere for a player's files to go. Naming it again settles it where it belongs.
-		Session.RecordFile.Set_Name("RECORD.BIN");
+		char const separator = (char)std::filesystem::path::preferred_separator;
+		std::string uidirectory = path;
+		if (!uidirectory.empty() && uidirectory.back() != '\\' && uidirectory.back() != '/') {
+			uidirectory += separator;
+		}
+		uidirectory += "ui";
+		uidirectory += separator;
+		CDFileClass::Add_Search_Drive(uidirectory.c_str());
 
-		CDFileClass *cfile = new CDFileClass(CONFIG_FILE_NAME);
+		CDFileClass *cfile = new CDFileClass(DeploymentConfig.SettingsFile.c_str());
 
 		ConfigINI.Load(*cfile, false);
 		Options.ScreenWidth = ConfigINI.Get_Int("Video", "ScreenWidth", Options.ScreenWidth);
@@ -582,23 +563,23 @@ int CALLBACK WinMain ( HINSTANCE instance , HINSTANCE , char * , int command_sho
 			WindowedMode = !Options.Fullscreen;
 		}
 
+		// A headless run never shows its window, so the frame only has to be small and valid.
+		if (Headless::Is_Active()) {
+			WindowedMode = true;
+			Options.ScreenWidth = 640;
+			Options.ScreenHeight = 480;
+		}
+
 		Keyboard = new KeyboardClass();
 
 		/*
 		**	If there is not enough disk space free, don't allow the product to run.
 		*/
 		if (Disk_Space_Available() < INIT_FREE_DISK_SPACE) {
-			wsprintf (buffer, Fetch_String(TXT_CRITICALLY_LOW), (INIT_FREE_DISK_SPACE) / (1024 * 1024));
-			int reply = MessageBox(NULL, buffer, Fetch_String(TXT_SHORT_TITLE), MB_ICONQUESTION|MB_YESNO);
-			if (reply == IDNO) {
-				OleUninitialize();
+			snprintf(buffer, sizeof(buffer), Fetch_String(TXT_CRITICALLY_LOW), (INIT_FREE_DISK_SPACE) / (1024 * 1024));
+			if (!Main_Window_Confirm_Box(Fetch_String(TXT_SHORT_TITLE), buffer, Fetch_String(TXT_YES), Fetch_String(TXT_NO))) {
 				return(EXIT_FAILURE);
 			}
-		}
-
-		if (Session.ShowInternetDebug) {
-			Options.ScreenWidth = 640;
-			Options.ScreenHeight = 400;
 		}
 
 		if (Options.ScreenWidth == -1 || Options.ScreenHeight == -1) {
@@ -610,26 +591,49 @@ int CALLBACK WinMain ( HINSTANCE instance , HINSTANCE , char * , int command_sho
 		VideoModeWidth = Options.ScreenWidth;
 		VideoModeHeight = Options.ScreenHeight;
 
-		Create_Main_Window(instance, command_show, Options.ScreenWidth, Options.ScreenHeight);
+		if (!Game_Window_Open(Options.ScreenWidth, Options.ScreenHeight)) {
+			Main_Window_Error_Box(Fetch_String(TXT_SHORT_TITLE), Fetch_String(TXT_VIDEO_ERROR));
+			exit(EXIT_FAILURE);
+		}
 
 		Exception_Run_Post_Window_Test();
 
-		AudioEngine.Init();
+		// A headless run plays nothing, so it opens no audio device.
+		if (!Headless::Is_Active()) {
+			AudioEngine.Init();
+		}
 
 		int drawablewidth = 0;
 		int drawableheight = 0;
-		int refreshrate = Win_Window_Refresh_Rate(MainWindow);
-		NativeWindow nativewindow = Win_Native_Window(MainWindow);
-		if (!Win_Window_Drawable_Size(MainWindow, drawablewidth, drawableheight)
+		int refreshrate = Main_Window_Refresh_Rate();
+		NativeWindow nativewindow = Main_Window_Native();
+		if (!Main_Window_Drawable_Size(drawablewidth, drawableheight)
 			|| !Video_Init(nativewindow, drawablewidth, drawableheight, refreshrate)) {
-			MessageBox(MainWindow, Fetch_String(TXT_VIDEO_ERROR), Fetch_String(TXT_SHORT_TITLE), MB_ICONWARNING);
+			Main_Window_Error_Box(Fetch_String(TXT_SHORT_TITLE), Fetch_String(TXT_VIDEO_ERROR));
+			exit(EXIT_FAILURE);
+		}
+
+		// A headless run never shows its window, so it can run without a graphics API. The
+		// renderer stops before exit() because Prog_End would otherwise crash stopping it.
+		if (Video_Renderer_Is_Null() && !Headless::Is_Active()) {
+			Video_Shutdown();
+			Main_Window_Error_Box(Fetch_String(TXT_SHORT_TITLE), Fetch_String(TXT_NO_RENDERER));
 			exit(EXIT_FAILURE);
 		}
 
 		VisibleSurface = DSurface::Create_Primary();
 		if (VisibleSurface == NULL) {
-			MessageBox(MainWindow, Fetch_String(TXT_VIDEO_ERROR), Fetch_String(TXT_SHORT_TITLE), MB_ICONWARNING);
+			Video_Shutdown();
+			Main_Window_Error_Box(Fetch_String(TXT_SHORT_TITLE), Fetch_String(TXT_VIDEO_ERROR));
 			exit(EXIT_FAILURE);
+		}
+
+		UIShell.Init();
+
+		// A window that is never shown never gains the focus, and the loops that wait for it
+		// would never end.
+		if (Headless::Is_Active()) {
+			GameInFocus = true;
 		}
 
 		do {
@@ -652,14 +656,14 @@ int CALLBACK WinMain ( HINSTANCE instance , HINSTANCE , char * , int command_sho
 
 		AlphaBuffer = new ABuffer(Rect(TacticalRect.X, TacticalRect.Y, 480, 480 - TacticalRect.Y));
 
-		MouseCursor = new WWMouseClass(MainWindow);
+		MouseCursor = new WWMouseClass();
 		MouseCursor->Capture_Mouse();
 
 		/*
 		**	Check for forced intro movie run disabling. If the conquer
 		**	configuration file says "no", then don't run the intro.
 		*/
-		if (!Special.IsFromInstall && !Spawner_Is_Requested()) {
+		if (!Special.IsFromInstall && !Launch::Replaces_Menu()) {
 			Special.IsFromInstall = ConfigINI.Get_Bool("Intro", "PlayIntro", true);
 		}
 
@@ -667,7 +671,7 @@ int CALLBACK WinMain ( HINSTANCE instance , HINSTANCE , char * , int command_sho
 		**	Regardless of whether we should run it or not, here we're
 		**	gonna change it to say "no" in the future.
 		*/
-		if (Special.IsFromInstall == true && !Spawner_Is_Requested()) {
+		if (Special.IsFromInstall == true && !Launch::Replaces_Menu()) {
 			ConfigINI.Put_Bool("Intro", "PlayIntro", false);
 
 			// Left closed, so that saving opens it for writing itself.
@@ -685,27 +689,17 @@ int CALLBACK WinMain ( HINSTANCE instance , HINSTANCE , char * , int command_sho
 		HiddenSurface->Fill(0);
 		Update_Visible_Surface(HiddenSurface);
 
-		/*
-		**	Flag that this is a clean shutdown (not killed with Ctrl-Alt-Del)
-		*/
-		ReadyToQuit = 1;
-
 		AudioEngine.End();
 
-		/*
-		**	Post a message to our message handler to tell it to clean up.
-		*/
-		PostMessage(MainWindow, WM_DESTROY, 0, 0);
+		Windows_Message_Handler();
 
-		/*
-		**	Wait until the message handler has dealt with the message
-		*/
-		do
-		{
-			Windows_Message_Handler();
-		}while (ReadyToQuit == 1);
+		Game_Window_Begin_Shutdown();
 
-		error_code = EXIT_SUCCESS;
+		// The renderer must stop before WinMain returns, because bx destroys a mutex that
+		// bgfx::shutdown locks before the exit handler Prog_End runs.
+		Reset_Surfaces();
+
+		error_code = Headless::Is_Active() ? Headless::Exit_Code() : EXIT_SUCCESS;
 
 	} else {
 
@@ -714,15 +708,19 @@ int CALLBACK WinMain ( HINSTANCE instance , HINSTANCE , char * , int command_sho
 		 * either, so a directory the game cannot use is reported where it will be seen.
 		 */
 		if (*Game_Directory_Error() != '\0') {
-			MessageBox(NULL, Game_Directory_Error(), Fetch_String(TXT_SHORT_TITLE), MB_ICONEXCLAMATION|MB_OK);
+			Main_Window_Error_Box(Fetch_String(TXT_SHORT_TITLE), Game_Directory_Error());
+		} else if (Launch::Refusal() != NULL) {
+			Main_Window_Error_Box(Fetch_String(TXT_SHORT_TITLE), Launch::Refusal());
 		}
 
 		// The help and the invalid option message are of no use if the console closes with
-		// the process a moment later.
-		Debug_Console_Hold();
+		// the process a moment later. A launch with a result file does not wait for a key press.
+		if (!Launch::Has_Result_File()) {
+			Debug_Console_Hold();
+		}
 	}
 
-	OleUninitialize();
+	Launch::Write_Result();
 
 	return(error_code);
 }
@@ -781,6 +779,8 @@ void __cdecl Prog_End(void)
 	ArtINI.Clear();
 	FSRuleINI.Clear();
 	FSAIINI.Clear();
+	MPRuleINI.Clear();
+	FSMPRuleINI.Clear();
 	EditorINI.Clear();
 	ConfigINI.Clear();
 	ConfigINI.Clear();
@@ -870,13 +870,8 @@ void __cdecl Prog_End(void)
 	}
 
 	if (CloakingSurface != NULL) {
-		delete (Surface *)CloakingSurface;
+		delete CloakingSurface;
 		CloakingSurface = NULL;
-	}
-
-	if (BuildingTypeClass::BuildingZShape != NULL) {
-		delete (void *)BuildingTypeClass::BuildingZShape;
-		BuildingTypeClass::BuildingZShape = NULL;
 	}
 
 	Map.Shutdown();
@@ -919,11 +914,6 @@ void __cdecl Prog_End(void)
 	if (SlopeZShapes[3] != NULL) {
 		delete (ShapeSet *)SlopeZShapes[3];
 		SlopeZShapes[3] = NULL;
-	}
-
-	if (PreviewSurface != NULL) {
-		delete PreviewSurface;
-		PreviewSurface = NULL;
 	}
 
 	if (MoviesMix != NULL) {
@@ -1043,10 +1033,7 @@ void __cdecl Prog_End(void)
 		Scen = NULL;
 	}
 
-	for (i = 0; i < RegisteredClasses.Count(); i++) {
-		CoRevokeClassObject((DWORD)RegisteredClasses[i]);
-	}
-	RegisteredClasses.Clear();
+	Unregister_Classes();
 
 	if (LanguageResources) {
 		FreeLibrary(LanguageResources);
@@ -1060,6 +1047,9 @@ void __cdecl Prog_End(void)
 		CloseHandle(AppMutex);
 		AppMutex = NULL;
 	}
+
+	// The renderer let go of the window when the surfaces were reset above.
+	Game_Window_Close();
 }
 
 /***********************************************************************************************
@@ -1080,29 +1070,16 @@ void Emergency_Exit(void)
 {
 	AudioEngine.End();
 
-	ReadyToQuit = 1;
+	Windows_Message_Handler();
 
-	/*
-	**	Post a message to our message handler to tell it to clean up.
-	*/
-	PostMessage(MainWindow, WM_DESTROY, 0, 0);
+	Game_Window_Begin_Shutdown();
 
-	while (MainWindow) {
-		Windows_Message_Handler();
-		if (ReadyToQuit != 1) {
-			break;
-		}
-	}
-
-	OleUninitialize();
 
 	if (MouseCursor) {
 		MouseCursor->Release_Mouse();
 		delete MouseCursor;
 	}
 	MouseCursor = NULL;
-
-	PostQuitMessage(EXIT_SUCCESS);
 
 	Shutdown_Network();
 

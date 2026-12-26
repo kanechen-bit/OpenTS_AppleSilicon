@@ -12,7 +12,6 @@
 #include "audio/audiodecode.h"
 
 #include <cctype>
-#include <cstdio>
 #include <cstring>
 #include <string>
 

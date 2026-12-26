@@ -71,7 +71,7 @@ namespace MovieSkip
 		/// <summary>Whether the machines of this session keep in step while a movie plays.</summary>
 		bool Is_Network_Game(void)
 		{
-			return((Session.Type == GAME_IPX || Session.Type == GAME_INTERNET) && !Session.Play && Session.Players.Count() > 1);
+			return(Session.Is_Network_Game() && Session.Players.Count() > 1);
 		}
 
 
@@ -293,7 +293,8 @@ namespace MovieSkip
 
 		char status[128];
 		if (remote_votes == 1) {
-			std::snprintf(status, sizeof(status), Fetch_String(TXT_MOVIE_SKIP_ONE), Player_Name(remote_voter));
+			std::snprintf(status, sizeof(status), Fetch_String(TXT_MOVIE_SKIP_ONE),
+				Session.Shown_Name(remote_voter, Player_Name(remote_voter)).c_str());
 		} else if (remote_votes == 0) {
 			std::snprintf(status, sizeof(status), "%s", Fetch_String(TXT_MOVIE_SKIP_SELF));
 		} else {

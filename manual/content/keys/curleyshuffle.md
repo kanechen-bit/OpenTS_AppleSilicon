@@ -1,11 +1,15 @@
 ---
 key: CurleyShuffle
-summary: Whether an attacking aircraft picks a fresh firing position between shots.
+summary: Whether a hovering aircraft changes firing position between salvos.
 when_omitted:
   kind: value
   value: "no"
 ---
 
-With the flag off, an aircraft that has reached a firing position and has its target in range stays there and fires again for as long as it holds ammunition and a target. With it on, the aircraft fires twice from each position and then goes back to choosing a new one, flies there, and starts again.
+While the target stays in range, `CurleyShuffle=no` lets the aircraft fire successive [salvos](/keys/salvo/) from the same position. If it needs to turn to face the target, it turns in place.
 
-The flag is read only inside the attack mission, and only on the branches where the aircraft is already in range: an aircraft that is out of range chooses a fresh position either way. A strafing run is exempt on both counts — its five shots are spaced by the weapon's rate of fire and never consult the flag.
+With `CurleyShuffle=yes`, the aircraft picks a new firing position before starting another salvo. If it needs to turn to fire, it ends the current salvo early.
+
+If the target moves out of range, either setting ends the salvo. The aircraft picks a new firing position if it has another round left.
+
+Strafing aircraft ignore `CurleyShuffle`. An aircraft type can also replace it with [`AttackController`](/keys/attackcontroller/): `Hover` acts as `no`, and `Shuffle` acts as `yes`. That page also says which aircraft strafe.

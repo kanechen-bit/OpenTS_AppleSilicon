@@ -84,10 +84,10 @@
 #include "_rules.h"
 #include "_surface.h"
 #include "_tooltip.h"
+#include "_ui.h"
 #include "bench.h"
 #include "building.h"
 #include "builtype.h"
-#include "cctooltip.h"
 #include "conquer.h"
 #include "convert.h"
 #include "data.h"
@@ -111,13 +111,14 @@
 #include "scheme.h"
 #include "session.h"
 #include "shapeset.h"
-#include "dsurface.h"
 #include "super.h"
 #include "suprtype.h"
 #include "surface.h"
 #include "techtype.h"
-#include "voc.h"
+#include "ui/uishell.h"
+#include "uitooltip.h"
 #include "utf8.h"
+#include "voc.h"
 #include "vox.h"
 
 #include "bench.hh"
@@ -125,11 +126,17 @@
 
 #include <algorithm>
 #include <compare>
+#include <format>
 
 ShapeSet const * SidebarClass::SidebarShape = NULL;
 ShapeSet const * SidebarClass::SidebarMiddleShape = NULL;
 ShapeSet const * SidebarClass::SidebarBottomShape = NULL;
 ShapeSet const * SidebarClass::SidebarAddonShape = NULL;
+
+static bool Has_Frame_Shapes(void)
+{
+	return(SidebarClass::SidebarShape != NULL && SidebarClass::SidebarMiddleShape != NULL && SidebarClass::SidebarBottomShape != NULL);
+}
 
 /***************************************************************************
 **	This points to the main sidebar shapes. These include the upgrade and
@@ -510,7 +517,10 @@ void SidebarClass::Init_For_House(void)
 
 	PaletteClass pal;
 
-	memmove(&pal, MFCD::Retrieve("SIDEBAR.PAL"), sizeof(pal));
+	void const * paldata = MFCD::Retrieve("SIDEBAR.PAL");
+	if (paldata != NULL) {
+		memmove(&pal, paldata, sizeof(pal));
+	}
 
 	for (i = 0; i < PaletteClass::COLOR_COUNT; i++) {
 		pal[i] = RGBClass(pal[i].Get_Red() * 4, pal[i].Get_Green() * 4, pal[i].Get_Blue() * 4);
@@ -838,7 +848,7 @@ bool SidebarClass::Add(RTTIType type, int id)
  *=============================================================================================*/
 bool SidebarClass::Scroll(bool up, int column)
 {
-	if (_dialog_count != 0) {
+	if (UIShell.Screen_Shown()) {
 		return(false);
 	}
 
@@ -941,8 +951,6 @@ void SidebarClass::Draw_It(bool complete)
 
 	Rect window(0, 0, SidebarSurface->Get_Width(), SidebarSurface->Get_Height());
 
-
-
 	if (IsSidebarActive && (IsToRedraw || complete) && !Debug_Map) {
 		if (complete || Column[0].IsToRedraw || Column[1].IsToRedraw) {
 
@@ -951,16 +959,18 @@ void SidebarClass::Draw_It(bool complete)
 			/*
 			**	The sidebar shape is too big in 640x400 so it needs to be drawn in three chunks.
 			*/
-			Draw_Shape(*SidebarSurface, *SidebarDrawer, SidebarShape, 0, Point2D(0, y), window, SHAPE_WIN_REL);
-			y += SidebarClass::SidebarShape->Get_Height();
+			if (Has_Frame_Shapes()) {
+				Draw_Shape(*SidebarSurface, *SidebarDrawer, SidebarShape, 0, Point2D(0, y), window, SHAPE_WIN_REL);
+				y += SidebarClass::SidebarShape->Get_Height();
 
-			for (int i = 0; i < Max_Visible(); i++) {
-				Draw_Shape(*SidebarSurface, *SidebarDrawer, SidebarMiddleShape, 0, Point2D(0, y), window, SHAPE_WIN_REL);
-				y += SidebarMiddleShape->Get_Height();
+				for (int i = 0; i < Max_Visible(); i++) {
+					Draw_Shape(*SidebarSurface, *SidebarDrawer, SidebarMiddleShape, 0, Point2D(0, y), window, SHAPE_WIN_REL);
+					y += SidebarMiddleShape->Get_Height();
+				}
+
+				Draw_Shape(*SidebarSurface, *SidebarDrawer, SidebarBottomShape, 0, Point2D(0, y), window, SHAPE_WIN_REL);
+				Draw_Shape(*SidebarSurface, *SidebarDrawer, SidebarAddonShape, 0, Point2D(0, y + SidebarBottomShape->Get_Height()), window, SHAPE_WIN_REL);
 			}
-
-			Draw_Shape(*SidebarSurface, *SidebarDrawer, SidebarBottomShape, 0, Point2D(0, y), window, SHAPE_WIN_REL);
-			Draw_Shape(*SidebarSurface, *SidebarDrawer, SidebarAddonShape, 0, Point2D(0, y + SidebarBottomShape->Get_Height()), window, SHAPE_WIN_REL);
 
 			Column[0].IsToRedraw = true;
 			Column[1].IsToRedraw = true;
@@ -1016,7 +1026,6 @@ void SidebarClass::Draw_It(bool complete)
 /// </summary>
 /// <param name="complete">Should the entire sidebar be copied rather than just the portion
 /// that changed?</param>
-
 void SidebarClass::Blit_Sidebar(bool complete)
 {
 	if (IsSidebarActive && GameActive && ScenarioActive) {
@@ -1196,9 +1205,6 @@ void SidebarClass::Recalc(void)
 bool SidebarClass::Activate(int control)
 {
 	bool old = IsSidebarActive;
-
-	if (Session.Play && Session.Type != GAME_NORMAL && Session.Type != GAME_SKIRMISH)
-		return(old);
 
 	/*
 	**	Determine the new state of the sidebar.
@@ -1747,30 +1753,10 @@ bool SidebarClass::StripClass::AI(KeyNumType & input, Point2D const & xy)
 				redraw = true;
 				if (factory->Has_Completed()) {
 
-					/*
-					**	Construction has been completed. Announce this fact to the player and
-					**	try to get the object to automatically leave the factory. Buildings are
-					**	the main exception to the ability to leave the factory under their own
-					**	power.
-					*/
+					// A finished vehicle, aircraft or infantryman is announced by its factory, since it leaves before this runs.
 					TechnoClass * pending = factory->Get_Object();
-					if (pending != NULL) {
-						switch ((RTTIType)pending->RTTI) {
-							case RTTI_UNIT:
-							case RTTI_AIRCRAFT:
-								OutList.push_back(EventClass(pending->Owner(), EventClass::PLACE, pending->RTTI, CELL_NONE));
-								Speak(VOX_UNIT_READY);
-								break;
-
-							case RTTI_BUILDING:
-								Speak(VOX_CONSTRUCTION);
-								break;
-
-							case RTTI_INFANTRY:
-								OutList.push_back(EventClass(pending->Owner(), EventClass::PLACE, pending->RTTI, CELL_NONE));
-								Speak(VOX_UNIT_READY);
-								break;
-						}
+					if (pending != NULL && pending->RTTI == RTTI_BUILDING) {
+						Speak(VOX_CONSTRUCTION);
 					}
 				}
 			}
@@ -1800,14 +1786,22 @@ bool SidebarClass::StripClass::AI(KeyNumType & input, Point2D const & xy)
 /// <returns>Returns with a pointer to the help text, or NULL if that slot is empty.</returns>
 char const * SidebarClass::StripClass::Help_Text(int id)
 {
-	static char _buffer[84];
+	static std::string text = "";
 
 	int i = id + TopIndex;
 
 	if (GameActive) {
 		if (i < BuildableCount) {
 			if (Buildables[i].BuildableType == RTTI_SPECIAL) {
-				return(SuperWeaponTypes[Buildables[i].BuildableID]->Full_Name());
+				auto superweapon = SuperWeaponTypes[Buildables[i].BuildableID];
+
+				if (superweapon->Description.empty()) {
+					return(superweapon->Full_Name());
+				}
+
+				std::string_view fullName = superweapon->Full_Name();
+				text = std::vformat(Fetch_String(TXT_SUPERWEAPON_TOOLTIP), std::make_format_args(fullName, superweapon->Description));
+				return(text.c_str());
 			}
 
 			TechnoTypeClass const * choice = Fetch_Techno_Type(Buildables[i].BuildableType, Buildables[i].BuildableID);
@@ -1815,13 +1809,16 @@ char const * SidebarClass::StripClass::Help_Text(int id)
 				return(NULL);
 			}
 
-			if (Map.IsCameoText) {
-				sprintf(_buffer, Fetch_String(TXT_MONEY_FORMAT_1), choice->Cost_Of(PlayerPtr));
+			std::string_view fullName = choice->Full_Name();
+			int cost = choice->Cost_Of(PlayerPtr);
+
+			if (choice->Description.empty()) {
+				text = std::vformat(Fetch_String(TXT_MONEY_FORMAT_1), std::make_format_args(fullName, cost));
 			} else {
-				sprintf(_buffer, Fetch_String(TXT_MONEY_FORMAT_2), choice->Full_Name(), choice->Cost_Of(PlayerPtr));
+				text = std::vformat(Fetch_String(TXT_MONEY_FORMAT_2), std::make_format_args(fullName, cost, choice->Description));
 			}
 
-			return(_buffer);
+			return(text.c_str());
 		}
 	}
 
@@ -1910,7 +1907,7 @@ void SidebarClass::StripClass::Draw_It(bool complete)
 						*/
 						bool isbusy = false;
 						if (obj->RTTI == RTTI_BUILDINGTYPE) {
-							isbusy = (PlayerPtr->Fetch_Factory(Buildables[index].BuildableType) != NULL);
+							isbusy = (PlayerPtr->Production.Shared_Factory(obj->Production_Queue()) != NULL);
 						}
 
 						if (obj->Who_Can_Build_Me(true, true, true, PlayerPtr) == NULL) {
@@ -2004,7 +2001,7 @@ void SidebarClass::StripClass::Draw_It(bool complete)
 
 			bool hasqueuecount = false;
 			if (obj != NULL) {
-				FactoryClass * factory = PlayerPtr->Fetch_Factory(obj->RTTI);
+				FactoryClass * factory = PlayerPtr->Production.Shared_Factory(obj->Production_Queue());
 
 				if (factory != NULL) {
 					int total = factory->Total(obj);
@@ -2114,7 +2111,7 @@ bool SidebarClass::StripClass::Recalc(void)
 		TechnoTypeClass const * tech = Fetch_Techno_Type(Buildables[index].BuildableType, Buildables[index].BuildableID);
 		if (tech != NULL) {
 			BuildingClass const * who = tech->Who_Can_Build_Me(true, false, false, PlayerPtr);
-			ok = who != NULL && who->House->Can_Build(tech, true, true);
+			ok = who != NULL && who->House->Can_Build(tech, !Rule->IsRecheckPrerequisites, true);
 		} else {
 			if ((unsigned)Buildables[index].BuildableID < (unsigned)PlayerPtr->SuperWeapon.Count()) {
 				ok = PlayerPtr->SuperWeapon[Buildables[index].BuildableID]->Is_Present();
@@ -2124,6 +2121,16 @@ bool SidebarClass::StripClass::Recalc(void)
 		}
 
 		if (!ok) {
+			// This sweep runs for the local player alone, so the abandon travels as an event.
+			if (Rule->IsRecheckPrerequisites && tech != NULL) {
+				FactoryClass * fptr = PlayerPtr->Production.Shared_Factory(tech->Production_Queue());
+				int pending = (fptr != NULL) ? fptr->Total(tech) : 0;
+				if (pending > 0) {
+					OutList.push_back(EventClass(PlayerPtr->HeapID, EventClass::ABANDON_COUNT,
+							tech->Production_Queue(), Buildables[index].BuildableID, pending));
+				}
+			}
+
 			for (int i = 0; i < max_visible; i++) {
 				if (unshifted[i] == Buildables[index]) {
 					unshifted[i] = BuildType(0, RTTI_NONE);
@@ -2392,9 +2399,10 @@ int SidebarClass::StripClass::SelectClass::Action(unsigned flags, KeyNumType & k
 
 					/*
 					**	Cancels placement mode if the sidebar factory is abandoned or
-					**	suspended.
+					**	suspended. A building in another building queue keeps its placement.
 					*/
-					if (Map.PendingObjectPtr && Dynamic_Cast<TechnoClass *>(Map.PendingObjectPtr)) {
+					if (Map.PendingObjectPtr && Dynamic_Cast<TechnoClass *>(Map.PendingObjectPtr)
+						&& (otype != RTTI_BUILDINGTYPE || Map.PendingObjectPtr == factory->Get_Object())) {
 						Map.PendingObjectPtr = NULL;
 						Map.PendingObject = NULL;
 						Map.PendingHouse = HOUSE_NONE;
@@ -2403,10 +2411,10 @@ int SidebarClass::StripClass::SelectClass::Action(unsigned flags, KeyNumType & k
 
 					if (!factory->Is_Building()) {
 						Speak(VOX_CANCELED);
-						OutList.push_back(EventClass(PlayerPtr->HeapID, EventClass::ABANDON, otype, oid));
+						OutList.push_back(EventClass(PlayerPtr->HeapID, EventClass::ABANDON, choice->Production_Queue(), oid));
 					} else {
 						Speak(VOX_SUSPENDED);
-						OutList.push_back(EventClass(PlayerPtr->HeapID, EventClass::SUSPEND, otype, oid));
+						OutList.push_back(EventClass(PlayerPtr->HeapID, EventClass::SUSPEND, choice->Production_Queue(), oid));
 						Map.Column[0].IsToRedraw = true;
 						Map.Column[1].IsToRedraw = true;
 					}
@@ -2415,9 +2423,9 @@ int SidebarClass::StripClass::SelectClass::Action(unsigned flags, KeyNumType & k
 					/*
 					 * Cancel a queued production.
 					 */
-					FactoryClass * fptr = PlayerPtr->Fetch_Factory(otype);
+					FactoryClass * fptr = PlayerPtr->Production.Shared_Factory(choice->Production_Queue());
 					if (fptr != NULL && fptr->Is_Queued(choice)) {
-						OutList.push_back(EventClass(PlayerPtr->HeapID, EventClass::ABANDON, otype, oid));
+						OutList.push_back(EventClass(PlayerPtr->HeapID, EventClass::ABANDON, choice->Production_Queue(), oid));
 					}
 				}
 			}
@@ -2440,7 +2448,7 @@ int SidebarClass::StripClass::SelectClass::Action(unsigned flags, KeyNumType & k
 						} else {
 							BuildingClass * builder = pending->Who_Can_Build_Me(false, false);
 							if (!builder) {
-								OutList.push_back(EventClass(pending->Owner(), EventClass::ABANDON, otype, oid));
+								OutList.push_back(EventClass(pending->Owner(), EventClass::ABANDON, choice->Production_Queue(), oid));
 								Speak(VOX_NO_FACTORY);
 							} else {
 
@@ -2451,15 +2459,14 @@ int SidebarClass::StripClass::SelectClass::Action(unsigned flags, KeyNumType & k
 								**	the building is actually placed down.
 								*/
 								if (pending->RTTI == RTTI_BUILDING) {
+									// A building from another building queue takes over the placement.
+									if (Map.PendingObjectPtr != NULL && Map.PendingObjectPtr != pending && Map.PendingObjectPtr->RTTI == RTTI_BUILDING) {
+										Map.PendingObjectPtr = NULL;
+										Map.PendingObject = NULL;
+										Map.PendingHouse = HOUSE_NONE;
+										Map.Set_Cursor_Shape(NULL);
+									}
 							 		PlayerPtr->Manual_Place(builder, (BuildingClass *)pending);
-								} else {
-
-									/*
-									**	For objects that can leave the factory under their own
-									**	power, queue this event and process through normal house
-									**	production channels.
-									*/
-									OutList.push_back(EventClass(pending->Owner(), EventClass::PLACE, otype, CELL_NONE));
 								}
 							}
 						}
@@ -2474,7 +2481,7 @@ int SidebarClass::StripClass::SelectClass::Action(unsigned flags, KeyNumType & k
 						} else {
 							Speak(VOX_BUILDING);
 						}
-						OutList.push_back(EventClass(PlayerPtr->HeapID, EventClass::PRODUCE, otype, oid));
+						OutList.push_back(EventClass(PlayerPtr->HeapID, EventClass::PRODUCE, choice->Production_Queue(), oid));
 					}
 
 				} else {
@@ -2484,7 +2491,7 @@ int SidebarClass::StripClass::SelectClass::Action(unsigned flags, KeyNumType & k
 					**	on the icon that has the attached factory, then say that the factory is busy and
 					**	ignore the click.
 					*/
-					factory = PlayerPtr->Fetch_Factory(otype);
+					factory = PlayerPtr->Production.Shared_Factory(choice->Production_Queue());
 					bool produce = false;
 					if (factory != NULL && (factory->Is_Building() || factory->Has_Production_Target())) {
 						if (otype == RTTI_BUILDINGTYPE) {
@@ -2507,7 +2514,7 @@ int SidebarClass::StripClass::SelectClass::Action(unsigned flags, KeyNumType & k
 						produce = true;
 					}
 					if (produce) {
-						OutList.push_back(EventClass(PlayerPtr->HeapID, EventClass::PRODUCE, otype, oid));
+						OutList.push_back(EventClass(PlayerPtr->HeapID, EventClass::PRODUCE, choice->Production_Queue(), oid));
 					}
 				}
 			}
@@ -2659,46 +2666,6 @@ bool SidebarClass::StripClass::Abandon_Production(FactoryClass const * factory)
 }
 
 
-/***********************************************************************************************
- * SidebarClass::Zoom_Mode_Control -- Handles the zoom mode toggle operation.                  *
- *                                                                                             *
- *    This is the function that is called when the map button is pressed. It will toggle       *
- *    between the different modes that the radar map can assume.                               *
- *                                                                                             *
- * INPUT:   none                                                                               *
- *                                                                                             *
- * OUTPUT:  none                                                                               *
- *                                                                                             *
- * WARNINGS:   none                                                                            *
- *                                                                                             *
- * HISTORY:                                                                                    *
- *   07/31/1996 JLB : Created.                                                                 *
- *=============================================================================================*/
-void SidebarClass::Zoom_Mode_Control(void)
-{
-	/*
-	**	If radar is active, cycle as follows:
-	**	Zoomed => not zoomed
-	**	not zoomed => player status (multiplayer only)
-	**	player status => radar spying readout
-	**	radar spying readout => zoomed
-	*/
-	if (Session.Type!=GAME_NORMAL) {
-		if (Is_Radar_Existing()) {
-			if (Is_Player_Names()) {
-				Radar_Activate(1);
-				return;
-			}
-		} else if (Is_Player_Names()) {
-			Radar_Activate(0);
-			return;
-		}
-
-		Radar_Activate(2);
-	}
-}
-
-
 /// <summary>
 /// Repositions the sidebar and everything that sits on it.
 /// This routine is called whenever the sidebar changes which edge of the screen it lives
@@ -2720,7 +2687,7 @@ void SidebarClass::Reposition_Sidebar(void)
 
 	BASECLASS::Reposition_Sidebar();
 
-	if (!SidebarShape) {
+	if (!Has_Frame_Shapes()) {
 		SidebarShape = (ShapeSet const *)MFCD::Retrieve("SIDEGDI1.SHP");
 		SidebarMiddleShape = (ShapeSet const *)MFCD::Retrieve("SIDEGDI2.SHP");
 		SidebarBottomShape = (ShapeSet const *)MFCD::Retrieve("SIDEGDI3.SHP");
@@ -2749,29 +2716,8 @@ void SidebarClass::Reposition_Sidebar(void)
 	Waypoint.DrawOffsetX = -SidebarRect.X;
 
 	/*
-	 * Position the strip scroll buttons and the cameo select buttons. These
-	 * must be positioned whether or not tooltips are enabled. (This used to
-	 * live inside the ToolTips check, which left the scroll arrows at (0,0):
-	 * drawn over the credit tab and flickering whenever the credits ticked.)
+	 * Create the tooltips for the sidebar.
 	 */
-	int arrowy = SidebarRect.Y + Map.Max_Visible() * StripClass::OBJECT_HEIGHT + StripClass::UP_Y_OFFSET;
-
-	for (int col = 0; col < COLUMNS; col++) {
-
-		StripClass::UpButton[col].Set_Position(SidebarRect.X + Column[col].X + StripClass::UP_X_OFFSET, arrowy);
-		StripClass::UpButton[col].Flag_To_Redraw();
-		StripClass::UpButton[col].DrawOffsetX = -SidebarRect.X;
-
-		StripClass::DownButton[col].Set_Position(SidebarRect.X + Column[col].X + StripClass::DOWN_X_OFFSET, arrowy);
-		StripClass::DownButton[col].Flag_To_Redraw();
-		StripClass::DownButton[col].DrawOffsetX = -SidebarRect.X;
-
-		for (int i = 0; i < Map.Max_Visible(); i++) {
-			StripClass::SelectButton[col][i].Set_Position(SidebarRect.X + Column[col].X, SidebarRect.Y + Column[col].Y + (StripClass::OBJECT_HEIGHT * i));
-			StripClass::SelectButton[col][i].Flag_To_Redraw();
-		}
-	}
-
 	if (ToolTips) {
 		ToolTip tooltip;
 
@@ -2780,14 +2726,29 @@ void SidebarClass::Reposition_Sidebar(void)
 				ToolTips->Remove((j | (index << 8)) + GADGET_CAMEO);
 			}
 		}
+		int arrowy = SidebarRect.Y + Map.Max_Visible() * StripClass::OBJECT_HEIGHT + StripClass::UP_Y_OFFSET;
+
 		for (int col = 0; col < COLUMNS; col++) {
+
+			StripClass::UpButton[col].Set_Position(SidebarRect.X + Column[col].X + StripClass::UP_X_OFFSET, arrowy);
+			StripClass::UpButton[col].Flag_To_Redraw();
+			StripClass::UpButton[col].DrawOffsetX = -SidebarRect.X;
+
+			StripClass::DownButton[col].Set_Position(SidebarRect.X + Column[col].X + StripClass::DOWN_X_OFFSET, arrowy);
+			StripClass::DownButton[col].Flag_To_Redraw();
+			StripClass::DownButton[col].DrawOffsetX = -SidebarRect.X;
+
 			for (int i = 0; i < Map.Max_Visible(); i++) {
+				StripClass::SelectButton[col][i].Set_Position(SidebarRect.X + Column[col].X, SidebarRect.Y + Column[col].Y + (StripClass::OBJECT_HEIGHT * i));
+				StripClass::SelectButton[col][i].Flag_To_Redraw();
 				ToolTip tmp;
 				tmp.Text = TXT_NONE;
 				tmp.ID = (i | (col << 8)) + GADGET_CAMEO;
-				tmp.Region.Set(StripClass::SelectButton[col][i].X, StripClass::SelectButton[col][i].Y, StripClass::SelectButton[col][i].Width, StripClass::SelectButton[col][i].Height);
+				tmp.Region.Set(StripClass::SelectButton[col][i].X,	  StripClass::SelectButton[col][i].Y,
+								   StripClass::SelectButton[col][i].Width, StripClass::SelectButton[col][i].Height);
 				ToolTips->Add(&tmp);
 			}
+
 		}
 
 		tooltip.ID = BUTTON_REPAIR;
@@ -2857,7 +2818,7 @@ const char * SidebarClass::Help_Text(int id)
 /// shows the slots it has rather than the slots that would fit.</remarks>
 int SidebarClass::Max_Visible(void)
 {
-	if (SidebarSurface != NULL && SidebarShape != NULL) {
+	if (SidebarSurface != NULL && Has_Frame_Shapes() && SidebarMiddleShape->Get_Height() > 0) {
 		Rect r = SidebarRect;
 		int fits = (r.Height - SidebarBottomShape->Get_Height() - SidebarShape->Get_Height()) / SidebarMiddleShape->Get_Height();
 		return(std::min(fits, int(StripClass::MAX_SLOTS)));

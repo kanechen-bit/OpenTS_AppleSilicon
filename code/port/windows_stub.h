@@ -33,6 +33,7 @@
 #include "port_input.h"  /* shared keyboard/mouse state, written by the event pump */
 #include "port_resource.h" /* Win32 resource modules (Language.dll dialogs and strings) */
 #include "port_windows.h"  /* logical window manager (dialogs and their controls) */
+#include "port_vkeys.h"
 
 #include <cstdint>
 #include <cstdio>
@@ -106,6 +107,7 @@ typedef unsigned int  COLORREF;   /* 0x00BBGGRR */
 /* ---- Opaque handle types (void* in the stub) ---------------------------- */
 typedef void *HANDLE;
 typedef void *HWND;
+typedef void *HKL;
 typedef void *HINSTANCE;
 typedef void *HDC;
 typedef void *HMENU;
@@ -201,61 +203,8 @@ typedef struct LOGFONT {
 
 /* ---- Core (non-GUI) APIs -- implemented via POSIX ----------------------- */
 
-/* These CRT helpers are force-included (and guarded) from port_string_shim.h
- * so non-<windows.h> TUs get them too. Guard here so the duplicate definition
- * is a no-op when that file has already provided them. */
 #ifndef OPENTS_PORT_CRT_HELPERS
 #define OPENTS_PORT_CRT_HELPERS
-inline void _makepath(char *path, const char *drive, const char *dir, const char *fname, const char *ext) {
-	if (!path) return;
-	*path = '\0';
-	if (drive && *drive) { strcpy(path, drive); strcat(path, ":"); }
-	if (dir && *dir)    { strcat(path, dir); }
-	if (fname)          { strcat(path, fname); }
-	if (ext && *ext) {
-		if (*ext != '.') strcat(path, ".");
-		strcat(path, ext);
-	}
-}
-
-/* Splits a path the way _splitpath does, but with the directory filled in.
- *
- * dir has to come back with its trailing separator, because callers concatenate
- * it straight onto a file name: dbgprint.cpp builds its log directory as
- * "%s%sDebug" and would otherwise produce "Debug" relative to the working
- * directory rather than beside the executable. */
-inline void _splitpath(const char *path, char *drive, char *dir, char *fname, char *ext) {
-	if (drive) *drive = '\0';
-	if (dir)   *dir = '\0';
-	if (ext)   *ext = '\0';
-	if (fname) *fname = '\0';
-	if (!path) return;
-
-	/* Either separator, so a path the shim produced and one the engine built
-	 * with backslashes both split. */
-	const char *slash = strrchr(path, '/');
-	const char *backslash = strrchr(path, '\\');
-	if (backslash && (!slash || backslash > slash)) slash = backslash;
-
-	const char *base = slash ? slash + 1 : path;
-
-	if (dir && slash) {
-		size_t n = (size_t)(slash - path) + 1;   /* keep the trailing separator */
-		if (n > 250) n = 250;
-		memcpy(dir, path, n);
-		dir[n] = '\0';
-	}
-
-	if (fname) strcpy(fname, base);
-	if (base) {
-		const char *dot = strrchr(base, '.');
-		if (dot && dot != base) {
-			if (fname) { size_t n = (size_t)(dot - base); strncpy(fname, base, n); fname[n] = '\0'; }
-			if (ext) strcpy(ext, dot);
-		}
-	}
-}
-
 inline int wsprintf(char *buf, const char *fmt, ...) {
 	va_list ap; va_start(ap, fmt);
 	int n = vsnprintf(buf, 4096, fmt, ap);
@@ -282,6 +231,18 @@ inline void Sleep(DWORD ms) {
 }
 
 inline DWORD GetLastError(void) { return (DWORD)errno; }
+
+inline unsigned long long GetTickCount64(void) {
+	struct timespec now;
+	::clock_gettime(CLOCK_MONOTONIC, &now);
+	return (unsigned long long)now.tv_sec * 1000ULL + (unsigned long long)now.tv_nsec / 1000000ULL;
+}
+
+#ifndef GetRValue
+#define GetRValue(rgb) ((BYTE)((rgb) & 0xFF))
+#define GetGValue(rgb) ((BYTE)(((rgb) >> 8) & 0xFF))
+#define GetBValue(rgb) ((BYTE)(((rgb) >> 16) & 0xFF))
+#endif
 
 inline HANDLE CreateFileA(const char *name, DWORD access, DWORD share, void *sa, DWORD disp, DWORD flags, HANDLE tmpl) {
 	(void)share; (void)sa; (void)flags; (void)tmpl;
@@ -351,6 +312,19 @@ inline DWORD SetFilePointer(HANDLE h, LONG dist, LONG *high, DWORD method) {
 	return (DWORD)((uint64_t)r & 0xFFFFFFFFu);
 }
 inline BOOL DeleteFileA(const char *p) { return ::unlink(p) == 0 ? TRUE : FALSE; }
+
+#define INVALID_FILE_SIZE ((DWORD)0xFFFFFFFF)
+#define MOVEFILE_REPLACE_EXISTING 0x00000001
+inline BOOL FlushFileBuffers(HANDLE h) { return ::fsync((int)(intptr_t)h) == 0 ? TRUE : FALSE; }
+/* rename() replaces an existing target atomically, so it covers MOVEFILE_REPLACE_EXISTING. */
+inline BOOL MoveFileExA(const char *from, const char *to, DWORD flags) {
+	if (from == nullptr || to == nullptr) return FALSE;
+	std::string source(from), target(to);
+	for (char &character : source) if (character == '\\') character = '/';
+	for (char &character : target) if (character == '\\') character = '/';
+	if ((flags & MOVEFILE_REPLACE_EXISTING) == 0 && ::access(target.c_str(), F_OK) == 0) return FALSE;
+	return ::rename(source.c_str(), target.c_str()) == 0 ? TRUE : FALSE;
+}
 inline BOOL DeleteFile(const char *p) { return DeleteFileA(p); }
 
 /* ---- File information & time (POSIX-backed, functional) ------------------ */
@@ -749,6 +723,37 @@ inline DWORD GetFileAttributesA(const char *p) {
 }
 inline DWORD GetFileAttributes(const char *p) { return GetFileAttributesA(p); }
 
+typedef enum _GET_FILEEX_INFO_LEVELS { GetFileExInfoStandard } GET_FILEEX_INFO_LEVELS;
+typedef struct _WIN32_FILE_ATTRIBUTE_DATA {
+	DWORD    dwFileAttributes;
+	FILETIME ftCreationTime;
+	FILETIME ftLastAccessTime;
+	FILETIME ftLastWriteTime;
+	DWORD    nFileSizeHigh;
+	DWORD    nFileSizeLow;
+} WIN32_FILE_ATTRIBUTE_DATA;
+inline BOOL GetFileAttributesExA(const char *p, GET_FILEEX_INFO_LEVELS, void *out) {
+	struct stat st;
+	if (p == nullptr || out == nullptr || ::stat(p, &st) != 0) return FALSE;
+	WIN32_FILE_ATTRIBUTE_DATA *data = (WIN32_FILE_ATTRIBUTE_DATA *)out;
+	data->dwFileAttributes = S_ISDIR(st.st_mode) ? FILE_ATTRIBUTE_DIRECTORY : FILE_ATTRIBUTE_NORMAL;
+	data->ftLastWriteTime = PosixTimeToFileTime(st.st_mtime);
+	data->ftLastAccessTime = PosixTimeToFileTime(st.st_atime);
+	data->ftCreationTime = data->ftLastWriteTime;
+	data->nFileSizeLow = (DWORD)((uint64_t)st.st_size & 0xFFFFFFFFULL);
+	data->nFileSizeHigh = (DWORD)((uint64_t)st.st_size >> 32);
+	return TRUE;
+}
+inline BOOL GetFileAttributesEx(const char *p, GET_FILEEX_INFO_LEVELS level, void *out) { return GetFileAttributesExA(p, level, out); }
+
+inline void GetSystemTimeAsFileTime(FILETIME *ft) {
+	if (ft == nullptr) return;
+	struct timespec now;
+	::clock_gettime(CLOCK_REALTIME, &now);
+	uint64_t ticks = ((uint64_t)now.tv_sec + OPENTS_FILETIME_EPOCH_SEC) * OPENTS_FILETIME_TICKS_PER_SEC + (uint64_t)now.tv_nsec / 100;
+	*ft = Opents_Ticks_To_FileTime(ticks);
+}
+
 inline void OutputDebugStringA(const char *s) { if (s) fprintf(stderr, "%s", s); }
 inline void OutputDebugString(const char *s) { OutputDebugStringA(s); }
 
@@ -884,9 +889,8 @@ inline HWND   CreateWindowEx(DWORD ex, const char *cls, const char *name, DWORD 
 	}
 	return (HWND)child;
 }
-inline LRESULT DefWindowProc(HWND w, UINT m, WPARAM wP, LPARAM lP) {
-	return (LRESULT)opents_win_def_proc((void *)w, (unsigned)m, (uintptr_t)wP, (intptr_t)lP);
-}
+inline LRESULT DefWindowProc(HWND w, UINT m, WPARAM wP, LPARAM lP) { (void)w; (void)m; (void)wP; (void)lP; return 0; }
+inline LRESULT DefWindowProcW(HWND w, UINT m, WPARAM wP, LPARAM lP) { return DefWindowProc(w, m, wP, lP); }
 inline LONG   GetWindowLong(HWND w, int i) { return (LONG)(intptr_t)opents_win_get_long((void *)w, i); }
 inline LONG   SetWindowLong(HWND w, int i, LONG v) {
 	return (LONG)(intptr_t)opents_win_set_long((void *)w, i, (uintptr_t)(intptr_t)v);
@@ -899,7 +903,8 @@ inline UINT   SetTimer(HWND w, UINT id, UINT elapse, void *proc) {
 inline BOOL   KillTimer(HWND w, UINT id) {
 	return opents_timer_kill((void *)w, (uintptr_t)id) ? TRUE : FALSE;
 }
-inline void   SetCursor(HCURSOR c) { opents_cursor_apply(c); }
+/* SDL draws the pointer, so the Win32 cursor calls do nothing. */
+inline void   SetCursor(HCURSOR c) { (void)c; }
 inline int    MessageBoxA(HWND w, const char *t, const char *c, UINT type) { (void)w;(void)t;(void)c;(void)type; return 1; }
 inline int    MessageBox(HWND w, const char *t, const char *c, UINT type) { return MessageBoxA(w, t, c, type); }
 inline BOOL   GetClientRect(HWND w, RECT *r) {
@@ -2379,15 +2384,7 @@ inline HDC     CreateCompatibleDC(HDC h) { (void)h; return (HDC)opents_gdi_creat
 inline BOOL    DeleteDC(HDC h) { opents_gdi_delete_dc((void *)h); return TRUE; }
 inline HBITMAP CreateBitmap(int w, int h, UINT n, UINT b, const void *p) { return (HBITMAP)opents_gdi_create_bitmap(w, h, (int)n, (int)b, p); }
 inline HBRUSH  CreateSolidBrush(COLORREF c) { (void)c; return nullptr; }
-/* Builds a cursor object from the engine's color bitmap (alpha carries
- * transparency; the mask is all zero) and remembers the hotspot. The actual
- * pointer image is applied later, by SetCursor. */
-inline HICON   CreateIconIndirect(const ICONINFO * info) {
-	if (info == nullptr) {
-		return nullptr;
-	}
-	return (HICON)opents_cursor_create(info->hbmColor, (int)info->xHotspot, (int)info->yHotspot);
-}
+inline HICON   CreateIconIndirect(const ICONINFO * info) { (void)info; return nullptr; }
 inline BOOL    GetTextExtentPoint32(HDC h, LPCTSTR s, int n, LPSIZE p) {
 	(void)h;
 	if (p == nullptr) {
@@ -2981,7 +2978,7 @@ inline HBITMAP CreateDIBSection(HDC h, const BITMAPINFO *b, UINT u, void **p, HA
 	return (HBITMAP)bitmap;
 }
 inline BOOL    AdjustWindowRectEx(RECT *r, DWORD s, BOOL m, DWORD e) { (void)r;(void)s;(void)m;(void)e; return TRUE; }
-inline BOOL    DestroyCursor(HCURSOR c) { opents_cursor_destroy(c); return TRUE; }
+inline BOOL    DestroyCursor(HCURSOR c) { (void)c; return TRUE; }
 /* Declared here because the named-template form below needs them; both are
  * defined further down, in the resource section. */
 inline HRSRC   FindResource(HINSTANCE h, LPCTSTR n, LPCTSTR t);

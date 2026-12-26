@@ -1,7 +1,7 @@
 ---
 key: UndeploysInto
-summary: The UnitType a structure turns back into when it is taken down.
-see_also: ["DeploysInto", "UnloadingClass"]
+summary: The UnitType a structure packs up into when it undeploys.
+see_also: ["DeploysInto", "UnloadingClass", AltToRally]
 when_omitted:
   kind: value
   value: none
@@ -12,16 +12,36 @@ when_omitted:
 UndeploysInto=MCV ; Mobile Construction Vehicle
 ```
 
-Taking such a structure down produces one vehicle of the named type instead of credits and survivors. It is placed on the structure's own cell when the structure is one of the deployed-vehicle kinds and one cell to the south-east otherwise, facing the direction that kind deploys at. It carries over the structure's health as a proportion of its own full strength, floored at one point, and takes over the side its artwork follows, its selection group, its crew experience, any limpet drone clamped to it, its attached tag, its selection and any move order the structure was holding. Everything that was shooting at the structure retargets onto the vehicle, except an engineer trying to capture it, which loses its target. Only if the vehicle cannot be placed at all is the money refunded instead.
+A move order can pack up a structure into one vehicle of the named type. The vehicle appears when deconstruction ends. A structure without a destination ends its deconstruction partway through the animation. Destroying the structure never produces the vehicle.
 
-The "structure sold" announcement is suppressed and no crew leaves the building. A structure holding no archived destination also becomes ready to finish its deconstruction partway through the animation rather than only at its last frame.
+Selling the structure refunds the owner and removes the structure without producing a vehicle. The player can use the sell cursor on a construction yard, but other structures with this key count as deployed vehicles. A [trigger](/mapping/actions/taction-sell-attached/) can still sell them.
 
-Not every structure that names a type may actually undeploy. The undeploy path also requires the structure to be one of the deployed-vehicle kinds, or a mobile war factory or limpet mine, or — outside a campaign game — a structure with an archive target belonging to a human house in a session where redeploying is enabled. A [`ConstructionYard=yes`](/keys/constructionyard/) structure refuses in a campaign game, refuses for a computer house anywhere, and refuses in any session where redeploying is switched off.
+A structure needs [construction artwork](/keys/buildup/#a-type-with-no-construction-artwork-cannot-be-sold) to undeploy. An [armed demolition charge](/systems/capture/#demolition-charges) blocks both sale and undeployment on a structure with this artwork.
 
-Naming a type also makes the structure count as a vehicle rather than a building. It takes the move cursor, it can be given a destination and answers a movement test against the target cell, and a band selection picks it up the way it picks up a unit instead of requiring a click of its own. A construction yard is deliberately excluded from the selection and vehicle-counting parts of that, so it keeps behaving like a structure.
+At least one of the following must also apply.
 
-A name that matches no registered UnitType registers a new, unconfigured vehicle under that name rather than failing. The values `none` and `<none>` resolve to nothing at all, exactly as if the key had been left out.
+- It has one of these type flags: [`SensorArray=yes`](/keys/sensorarray/), [`TickTank=yes`](/keys/ticktank/), [`ICBMLauncher=yes`](/keys/icbmlauncher/), [`Artillary=yes`](/keys/artillary/), [`IsMobileStealth=yes`](/keys/ismobilestealth/), [`IsJuggernaut=yes`](/keys/isjuggernaut/), [`IsCoreDefender=yes`](/keys/iscoredefender/#scope-buildingtype) or [`IsLimpetMine=yes`](/keys/islimpetmine/).
+- It is an [`IsMobileWar=yes`](/keys/ismobilewar/) mobile war factory.
+- Outside a campaign, it belongs to a human player in a session with the MCV redeploy option on, and it has a destination. A move order gives it one, and so does a structure's [rally point](/systems/production/#rally-points).
+
+If the order cannot start deconstruction, the structure stays in place.
+
+The vehicle appears on the structure's cell for a structure with one of those flags, and on the cell to the south-east for any other structure. It faces north for an artillery structure, east for a sensor array, tick tank or ICBM launcher, and south otherwise. If the vehicle cannot be placed, the house receives the structure's refund instead.
+
+The vehicle's health is the structure's fraction of full health applied to the vehicle's maximum, rounded down and never below 1. The vehicle keeps the structure's selection group, experience, attached tag, any limpet drone attached to it, and the country it was built for. It is selected if the structure was. If the structure had a destination, the vehicle moves there.
+
+Everything that was targeting the structure switches its target to the vehicle, except an engineer, which loses its target.
+
+Undeploying releases no crew and plays no "structure sold" announcement. A sale follows the usual [survivor rules](/keys/survivorrate/) and plays the announcement for the owner when it finishes. Of these structures, only a construction yard plays [`SellSound`](/keys/sellsound/).
+
+Except for a construction yard, a structure that names a type counts as a [deployed vehicle](/systems/capture/#an-engineer-over-a-structure). It counts toward its house's vehicles instead of its buildings, cannot be repaired, and does not start the [base-attacked response](/systems/base-attacked/). A [band selection](/systems/band-selection/) picks it up unless it is an `IsMobileWar=yes` structure.
+
+Except while an EM pulse has stunned it, the player can give the structure a move order. The move cursor appears over an empty cell that the structure's type could be built on, and over any cell of the playable area while Shift is held. A [`ConstructionYard=yes`](/keys/constructionyard/) structure takes a move order only outside a campaign, for a human player, in a session with the MCV redeploy option on.
+
+If the structure can hold a [rally point](/systems/production/#rally-points), a plain click on the ground sets it, and a move order needs the force-move key. [`AltToRally=yes`](/keys/alttorally/) swaps the two. Any other structure, including a construction yard, takes the move order on a plain click.
+
+A name that matches no registered UnitType registers a new, unconfigured vehicle type under that name. The values `none` and `<none>` clear the key, so the structure names no vehicle.
 
 :::caution[Only a structure's section is read]
-The key is accepted in an AircraftType, BuildingType, InfantryType or UnitType section, but every reader runs on structures alone. The stock harvester carries `UndeploysInto=HORV` to name its empty-hopper variant, and nothing reads it there.
+The key is accepted in an AircraftType, BuildingType, InfantryType or UnitType section, but only structures use it. A value set on any other type has no effect.
 :::

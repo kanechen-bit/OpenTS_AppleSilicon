@@ -7,8 +7,10 @@ when_omitted:
   value: "1"
 ---
 
-Both the difficulty slider on the campaign selection screen and the one in the game options — the latter only while no game is running — write this position, and both offer the three settings only. The value is used at the start of each campaign mission: it becomes the [difficulty slot](/systems/difficulty/#from-the-setting-to-a-slot) of every house under the player's control, and `2` minus it becomes the slot of every other house. A scenario outside a campaign ignores it and takes its difficulty from the session instead.
+A campaign started from the menu is played at this difficulty. Every house under the player's control takes this value as its [difficulty slot](/systems/difficulty/#from-the-setting-to-a-slot), and every other house takes `2` minus it.
 
-:::danger[A value above 2 is used as an index anyway]
-The read accepts anything from 0 to 4 and clamps only to that range. Starting a campaign mission does map those five positions onto the three slots, but reading the scenario then overwrites both slots with the raw value again, so that narrowing never survives. A value of `3` or `4` becomes a slot of 3 or 4, and the computer's slot becomes `-1` or `-2`; both are then used directly to index the three difficulty sections and every per-difficulty list in `[General]`.
-:::
+The value is taken when the campaign starts, and every later mission of that campaign keeps it. A loaded save keeps the difficulty it was saved with. A campaign started by a launch file uses the file's difficulty instead, and skirmish and multiplayer games use the AI difficulty chosen for the session.
+
+The campaign selection screen and the game controls dialog each have a three-step slider that sets this value. The game controls slider changes it only while no game is running.
+
+The game limits the value to `0` through `2` when it reads `sun.ini`. A value outside that range becomes the nearer end, and the corrected value is written back with the other options.

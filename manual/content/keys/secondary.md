@@ -7,16 +7,20 @@ when_omitted:
   value: none
 ---
 
-Weapon choice scores both slots against each target and takes the higher, so the second slot is used only where it beats the first. Each slot scores as its warhead's [`Verses`](/keys/verses/) percentage against the target's armor multiplied by `1000`, doubled while the target is inside that slot's range and zeroed while the slot cannot fire; a tie goes to [`Primary`](/keys/primary/). The elite substitution never touches this slot.
-
 ```ini title="rules.ini"
 [MYTANK] ; example UnitType
 Primary=MyCannon      ; each names its own weapon section
 Secondary=MyMachineGun
 ```
 
-Writing `none` or `<none>` empties the slot, and an ID with no section of its own registers a WeaponType carrying only its defaults.
+An aircraft never fires its second weapon. A vehicle, soldier or structure choosing between weapons picks the second when it alone may hit the target's [kind](/systems/target-selection/#target-kinds). When both may hit, each scores by its warhead's [damage multiplier](/systems/target-selection/#the-threat-score) against the target, doubled if the target is in range of that weapon. The first weapon wins a tie. [Weapon choice](/systems/target-selection/#which-weapon-the-score-assumes) explains how firing restrictions affect the scores and how web weapons override them.
 
-:::danger[An empty second slot can still be chosen]
-When the first slot's warhead is [`Webby=yes`](/keys/webby/), weapon choice answers with the second slot for every target the web weapon could otherwise fire at but cannot web — every vehicle and building, a landed aircraft, and every immobilized or [`IsWebImmune=yes`](/keys/iswebimmune/) infantry. Scoring tolerates an empty slot, but the retaliation test reads the warhead out of it without checking that it is filled, so an object with a web weapon and no second weapon fails as soon as such a target damages it. Always give a web weapon a companion in this slot.
-:::
+A structure can keep a target beyond its first weapon's reach when it chooses the second weapon and the target is [in range](/systems/target-selection/#weapon-range) of that weapon.
+
+A [`NeverUse=yes`](/keys/neveruse/) weapon in this slot can extend the [scan radius](/systems/target-selection/#scan-radius) even though the object never fires it.
+
+An elite object keeps this weapon: only the first slot switches to [`Elite`](/keys/elite/). A structure fitted with an upgrade that has a second weapon of its own uses the upgrade's weapon in this slot instead.
+
+A laser or sonic weapon in this slot takes some of its settings from the weapon in the first slot, as [`IsLaser`](/keys/islaser/) and [`IsSonic`](/keys/issonic/) describe.
+
+Writing `none` or `<none>` empties the slot. An ID with no section of its own registers a WeaponType with only its defaults.
